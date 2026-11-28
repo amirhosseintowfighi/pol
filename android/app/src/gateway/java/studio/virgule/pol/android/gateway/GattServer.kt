@@ -54,19 +54,25 @@ class GattServer(
         val backlog: Int get() = queuedBytes
 
         override fun write(bytes: ByteArray) {
-            handler.post {
-                val chunk = (mtu - 3).coerceAtLeast(20)
-                var i = 0
-                while (i < bytes.size) { val n = minOf(chunk, bytes.size - i); queue.addLast(bytes.copyOfRange(i, i + n)); i += n }
-                queuedBytes += bytes.size
-                if (queuedBytes > MAX_QUEUED_BYTES) {
-                    LinkLog.add("send queue full (${queuedBytes / 1024} KB): disconnecting")
-                    close()
-                    return@post
-                }
-                pump()
-            }
+            // Enqueue at once when already on the link thread, so [backlog] is accurate for pacing.
+            if (android.os.Looper.myLooper() == handler.looper) enqueue(bytes) else handler.post { enqueue(bytes) }
         }
+
+        private fun enqueue(bytes: ByteArray) {
+            val chunk = (mtu - 3).coerceIn(20, BleSpec.MAX_CHUNK)
+            var i = 0
+            while (i < bytes.size) { val n = minOf(chunk, bytes.size - i); queue.addLast(bytes.copyOfRange(i, i + n)); i += n }
+            queuedBytes += bytes.size
+            if (queuedBytes > MAX_QUEUED_BYTES) {
+                LinkLog.add("send queue full (${queuedBytes / 1024} KB): disconnecting")
+                close()
+                return
+            }
+            pump()
+        }
+
+        private var sentSeq = 0
+        private var busyRetries = 0
 
         override fun close() { handler.post { server?.cancelConnection(device) } }
 
@@ -84,10 +90,21 @@ class GattServer(
                 @Suppress("DEPRECATION")
                 s.notifyCharacteristicChanged(device, tx, false)
             }
-            if (!ok) { inFlight = false; queue.addFirst(next); queuedBytes += next.size; handler.postDelayed({ pump() }, 20) }
+            if (!ok) {
+                inFlight = false; queue.addFirst(next); queuedBytes += next.size
+                if (++busyRetries % 50 == 0) LinkLog.add("notify busy x$busyRetries")
+                handler.postDelayed({ pump() }, 20)
+                return
+            }
+            // Some phones never call onNotificationSent: don't let one lost confirmation stall the link.
+            val seq = ++sentSeq
+            handler.postDelayed({ if (inFlight && sentSeq == seq) { inFlight = false; pump() } }, BleSpec.SEND_WATCHDOG_MS)
         }
 
-        fun onSent() { inFlight = false; pump() }
+        fun onSent(status: Int) {
+            if (status != 0) LinkLog.add("notification failed, status $status")
+            inFlight = false; pump()
+        }
     }
 
     private val manager = ctx.getSystemService(BluetoothManager::class.java)
@@ -206,7 +223,7 @@ class GattServer(
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            handler.post { connections[device.address]?.onSent() }
+            handler.post { connections[device.address]?.onSent(status) }
         }
     }
 

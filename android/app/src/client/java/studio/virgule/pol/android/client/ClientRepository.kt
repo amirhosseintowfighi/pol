@@ -190,8 +190,9 @@ class ClientRepository private constructor(private val ctx: Context) {
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
+                        val detail = link?.closeDetail // read now, on the link thread, before the link is replaced
                         handler.post {
-                            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by gateway)" else ""}")
+                            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by gateway)" else ""}${detail?.let { " - $it" } ?: ""}")
                             calls.linkLost()
                             if (reason == CloseReason.UNKNOWN_DEVICE || reason == CloseReason.AUTH_FAILED) {
                                 // Another person's gateway, or ours after it removed this phone.
@@ -290,7 +291,8 @@ class ClientRepository private constructor(private val ctx: Context) {
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
-                        handler.post { LinkLog.add("pairing link closed: ${reason.name}"); calls.linkLost(); if (_pairing.value !is PairingUi.Done) _pairing.value = PairingUi.Failed(reason) }
+                        val detail = link?.closeDetail
+                        handler.post { LinkLog.add("pairing link closed: ${reason.name}${detail?.let { " - $it" } ?: ""}"); calls.linkLost(); if (_pairing.value !is PairingUi.Done) _pairing.value = PairingUi.Failed(reason) }
                     }
                 })
                 link = l

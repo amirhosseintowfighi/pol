@@ -63,6 +63,9 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
     /** Absolute time after which [tick] closes an unfinished handshake. */
     var deadlineMs: Long = Long.MAX_VALUE
         protected set
+    /** Why the link closed, as a static description without any user data (for the connection log). */
+    var closeDetail: String? = null
+        private set
 
     protected abstract fun onRecord(r: Record)
     protected abstract fun notifyClosed(reason: CloseReason, byPeer: Boolean)
@@ -81,10 +84,13 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
                 onRecord(r)
             }
         } catch (e: ProtocolException) {
+            closeDetail = e.message
             finish(e.reason, byPeer = false, sendReject = e.reason != CloseReason.MALFORMED && e.reason != CloseReason.AUTH_FAILED)
         } catch (e: CryptoException) {
+            closeDetail = "crypto"
             finish(CloseReason.AUTH_FAILED, byPeer = false, sendReject = false)
         } catch (e: RuntimeException) {
+            closeDetail = e.javaClass.simpleName
             finish(CloseReason.MALFORMED, byPeer = false, sendReject = false)
         }
     }

@@ -242,7 +242,7 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
         }
 
         override fun onClosed(client: TrustedPeer?, reason: CloseReason, byPeer: Boolean) {
-            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by client)" else ""}")
+            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by client)" else ""}${links[address]?.closeDetail?.let { " - $it" } ?: ""}")
             if (pairingAddresses.remove(address)) {
                 GatewayState.mutable.update { it.copy(pairingRequest = null, pairingResult = "failed:${reason.name}") }
                 GatewayNotifications.clearPairing(ctx)

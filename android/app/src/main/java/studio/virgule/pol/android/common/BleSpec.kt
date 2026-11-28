@@ -30,4 +30,14 @@ object BleSpec {
         return record?.getServiceData(android.os.ParcelUuid(SERVICE))?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
     }
     const val DESIRED_MTU = 517
+
+    /**
+     * Largest piece written or notified at once. An attribute value is at most 512 bytes (Bluetooth Core spec), and
+     * some Android versions silently cut longer notifications to 512, which corrupts the record stream. MTU - 3 can be
+     * 514, so pieces are capped below that with some margin.
+     */
+    const val MAX_CHUNK = 500
+
+    /** If the system never confirms a notification or write (seen on some phones), carry on after this long. */
+    const val SEND_WATCHDOG_MS = 300L
 }

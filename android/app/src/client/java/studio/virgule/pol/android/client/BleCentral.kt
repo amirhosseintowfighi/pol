@@ -96,7 +96,7 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
         override fun write(bytes: ByteArray) {
             handler.post {
                 if (closed) return@post
-                val n = (mtu - 3).coerceAtLeast(20)
+                val n = (mtu - 3).coerceIn(20, BleSpec.MAX_CHUNK)
                 var i = 0
                 while (i < bytes.size) { val k = minOf(n, bytes.size - i); queue.addLast(bytes.copyOfRange(i, i + k)); i += k }
                 queuedBytes += bytes.size
@@ -119,8 +119,11 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
             } else {
                 @Suppress("DEPRECATION") run { c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE; c.value = next; g.writeCharacteristic(c) }
             }
-            if (!ok) { writing = false; queue.addFirst(next); queuedBytes += next.size; handler.postDelayed({ pump() }, 30) }
+            if (!ok) { writing = false; queue.addFirst(next); queuedBytes += next.size; handler.postDelayed({ pump() }, 30); return }
+            val seq = ++writeSeq
+            handler.postDelayed({ if (writing && writeSeq == seq && !closed) { writing = false; pump() } }, BleSpec.SEND_WATCHDOG_MS)
         }
+        private var writeSeq = 0
 
         override fun close() {
             handler.post {
