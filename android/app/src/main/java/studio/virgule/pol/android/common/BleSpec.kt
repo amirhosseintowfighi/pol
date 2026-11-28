@@ -11,7 +11,23 @@ object BleSpec {
     val TX: UUID = UUID.fromString("1e99158f-f772-4fd5-9449-4cff9ee55c59")
     val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-    /** Service data byte in the advertisement: bit 0 set while the gateway's pairing window is open. */
+    /** Bit 0 of the status byte in the advertisement: set while the gateway's pairing window is open. */
     const val FLAG_PAIRING = 0x01
+
+    /**
+     * The status byte travels as manufacturer data under 0xFFFF (the Bluetooth SIG's ID for unregistered use), after
+     * a marker byte: [MARKER, flags]. Flags (3) + the 128-bit service UUID (18) + this (6) = 27 bytes, inside the
+     * 31-byte limit of a legacy advertisement. Service data under the 128-bit UUID would need 19 bytes more and
+     * makes advertising fail with ADVERTISE_FAILED_DATA_TOO_LARGE.
+     */
+    const val MANUFACTURER_ID = 0xFFFF
+    const val MARKER: Byte = 0x50 // 'P'
+
+    /** Reads the status byte from a scan record: manufacturer data first, then legacy service data. */
+    fun flags(record: android.bluetooth.le.ScanRecord?): Int {
+        val m = record?.getManufacturerSpecificData(MANUFACTURER_ID)
+        if (m != null && m.size >= 2 && m[0] == MARKER) return m[1].toInt() and 0xFF
+        return record?.getServiceData(android.os.ParcelUuid(SERVICE))?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
+    }
     const val DESIRED_MTU = 517
 }

@@ -133,7 +133,7 @@ class GattServer(
             .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
             .addServiceUuid(ParcelUuid(BleSpec.SERVICE))
-            .addServiceData(ParcelUuid(BleSpec.SERVICE), byteArrayOf(flags.toByte()))
+            .addManufacturerData(BleSpec.MANUFACTURER_ID, byteArrayOf(BleSpec.MARKER, flags.toByte()))
             .build()
         runCatching { adv.startAdvertising(settings, data, advertiseCallback) }.onFailure { listener.onAdvertisingFailed(-2) }
     }

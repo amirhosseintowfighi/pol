@@ -6,6 +6,18 @@ enum BleSpec {
     static let rx = CBUUID(string: "844270AB-FE95-4890-9F8B-47EA1D3D77AA")
     static let tx = CBUUID(string: "1E99158F-F772-4FD5-9449-4CFF9EE55C59")
     static let flagPairing: UInt8 = 0x01
+    /// The status byte is sent as manufacturer data under 0xFFFF after a marker byte: FF FF 50 <flags>.
+    static let marker: UInt8 = 0x50
+
+    /// Reads the gateway's status byte: manufacturer data first, then legacy service data.
+    static func flags(_ advertisementData: [String: Any]) -> UInt8 {
+        if let m = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, m.count >= 4,
+           m[m.startIndex] == 0xFF, m[m.startIndex + 1] == 0xFF, m[m.startIndex + 2] == marker {
+            return m[m.startIndex + 3]
+        }
+        let data = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[service]
+        return data?.first ?? 0
+    }
     static let restoreId = "studio.virgule.pol.central"
 }
 
@@ -102,8 +114,7 @@ extension BleCentral: @preconcurrency CBCentralManagerDelegate, @preconcurrency 
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let data = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[BleSpec.service]
-        delegate?.bleFound(peripheral, pairing: (data?.first ?? 0) & BleSpec.flagPairing != 0)
+        delegate?.bleFound(peripheral, pairing: BleSpec.flags(advertisementData) & BleSpec.flagPairing != 0)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

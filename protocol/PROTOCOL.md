@@ -15,7 +15,7 @@ HKDF-SHA256 and AES-256-GCM in the standard ways described below.
 
 | Item | UUID | Properties |
 |---|---|---|
-| Service | `F103B6C9-F328-48B7-9D59-0306C22CE898` | Advertised by UUID; **no device name** in the advertisement. Service data: 1 byte, bit 0 = pairing window open. |
+| Service | `F103B6C9-F328-48B7-9D59-0306C22CE898` | Advertised by UUID; **no device name** in the advertisement. Status byte as manufacturer data under company ID `0xFFFF`: `50 <flags>`, bit 0 = pairing window open (27 bytes in all, within the 31-byte legacy limit). |
 | RX | `844270AB-FE95-4890-9F8B-47EA1D3D77AA` | Write (with response). Client → gateway byte stream. |
 | TX | `1E99158F-F772-4FD5-9449-4CFF9EE55C59` | Notify. Gateway → client byte stream. |
 

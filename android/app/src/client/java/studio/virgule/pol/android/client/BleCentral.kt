@@ -43,7 +43,7 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
         val scanner = manager.adapter?.bluetoothLeScanner ?: return false
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val flags = result.scanRecord?.getServiceData(ParcelUuid(BleSpec.SERVICE))?.firstOrNull()?.toInt() ?: 0
+                val flags = BleSpec.flags(result.scanRecord)
                 handler.post { onFound(Found(result.device, flags and BleSpec.FLAG_PAIRING != 0, result.rssi)) }
             }
             override fun onScanFailed(errorCode: Int) { SafeLog.w("scan", "scan failed $errorCode") }
@@ -69,11 +69,24 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
         private var writing = false
         private var closed = false
         private var queuedBytes = 0
+        private var attempts = 0
+        private var ready = false
 
         fun connect() {
+            attempts++
             gatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
             // A connect attempt to a device that went away can hang; give up after 12 s.
-            handler.postDelayed({ if (rx == null && !closed) close() }, 12_000)
+            val attempt = attempts
+            handler.postDelayed({ if (!ready && !closed && attempt == attempts) close() }, 12_000)
+        }
+
+        /** The first connection after a scan often fails with status 133 (GATT_ERROR) on Android; try once more. */
+        private fun retryOrClose(): Boolean {
+            if (ready || closed || attempts >= 2) return false
+            runCatching { gatt?.close() }
+            gatt = null; rx = null; mtu = 23
+            handler.postDelayed({ if (!closed) connect() }, 600)
+            return true
         }
 
         override fun write(bytes: ByteArray) {
@@ -121,7 +134,8 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                         if (!g.requestMtu(BleSpec.DESIRED_MTU)) g.discoverServices()
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                        close()
+                        SafeLog.w("ble", "connection state $newState, status $status")
+                        if (!retryOrClose()) close()
                     }
                 }
             }
@@ -147,7 +161,7 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
-                handler.post { if (status == BluetoothGatt.GATT_SUCCESS) listener.onReady(this@Connection) else close() }
+                handler.post { if (status == BluetoothGatt.GATT_SUCCESS) { ready = true; listener.onReady(this@Connection) } else close() }
             }
 
             override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
