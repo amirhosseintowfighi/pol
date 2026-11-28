@@ -15,6 +15,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.ParcelUuid
 import studio.virgule.pol.android.common.BleSpec
+import studio.virgule.pol.android.common.LinkLog
 import studio.virgule.pol.android.common.SafeLog
 import studio.virgule.pol.core.link.LinkTransport
 
@@ -46,13 +47,15 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
                 val flags = BleSpec.flags(result.scanRecord)
                 handler.post { onFound(Found(result.device, flags and BleSpec.FLAG_PAIRING != 0, result.rssi)) }
             }
-            override fun onScanFailed(errorCode: Int) { SafeLog.w("scan", "scan failed $errorCode") }
+            override fun onScanFailed(errorCode: Int) { LinkLog.add("scan failed, code $errorCode") }
         }
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(BleSpec.SERVICE)).build()
         val settings = ScanSettings.Builder()
             .setScanMode(if (lowPower) ScanSettings.SCAN_MODE_LOW_POWER else ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        return runCatching { scanner.startScan(listOf(filter), settings, cb); scanCallback = cb; true }.getOrDefault(false)
+        val ok = runCatching { scanner.startScan(listOf(filter), settings, cb); scanCallback = cb; true }.getOrDefault(false)
+        LinkLog.add(if (ok) "scanning" else "scan could not start")
+        return ok
     }
 
     fun stopScan() {
@@ -74,10 +77,11 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
 
         fun connect() {
             attempts++
+            LinkLog.add("connecting (attempt $attempts)")
             gatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
             // A connect attempt to a device that went away can hang; give up after 12 s.
             val attempt = attempts
-            handler.postDelayed({ if (!ready && !closed && attempt == attempts) close() }, 12_000)
+            handler.postDelayed({ if (!ready && !closed && attempt == attempts) { LinkLog.add("connect timed out"); close() } }, 12_000)
         }
 
         /** The first connection after a scan often fails with status 133 (GATT_ERROR) on Android; try once more. */
@@ -132,16 +136,17 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
             override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
                 handler.post {
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                        LinkLog.add("connected")
                         if (!g.requestMtu(BleSpec.DESIRED_MTU)) g.discoverServices()
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                        SafeLog.w("ble", "connection state $newState, status $status")
+                        LinkLog.add("disconnected, status $status")
                         if (!retryOrClose()) close()
                     }
                 }
             }
 
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-                handler.post { if (status == BluetoothGatt.GATT_SUCCESS) this@Connection.mtu = mtu; g.discoverServices() }
+                handler.post { LinkLog.add("MTU $mtu, status $status"); if (status == BluetoothGatt.GATT_SUCCESS) this@Connection.mtu = mtu; g.discoverServices() }
             }
 
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -150,24 +155,27 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
                     val r = s?.getCharacteristic(BleSpec.RX)
                     val t = s?.getCharacteristic(BleSpec.TX)
                     val d = t?.getDescriptor(BleSpec.CCCD)
-                    if (r == null || t == null || d == null) { close(); return@post }
+                    if (r == null || t == null || d == null) { LinkLog.add("Pol service not found (status $status)"); close(); return@post }
                     g.setCharacteristicNotification(t, true)
                     val enable = byteArrayOf(1, 0)
                     val ok = if (android.os.Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, enable) == android.bluetooth.BluetoothStatusCodes.SUCCESS
                     else @Suppress("DEPRECATION") run { d.value = enable; g.writeDescriptor(d) }
-                    if (!ok) { close(); return@post }
+                    if (!ok) { LinkLog.add("subscribe failed"); close(); return@post }
                     rx = r
                 }
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
-                handler.post { if (status == BluetoothGatt.GATT_SUCCESS) { ready = true; listener.onReady(this@Connection) } else close() }
+                handler.post {
+                    LinkLog.add("subscribed, status $status")
+                    if (status == BluetoothGatt.GATT_SUCCESS) { ready = true; listener.onReady(this@Connection) } else close()
+                }
             }
 
             override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                 handler.post {
                     writing = false
-                    if (status != BluetoothGatt.GATT_SUCCESS) close() else pump()
+                    if (status != BluetoothGatt.GATT_SUCCESS) { LinkLog.add("write failed, status $status"); close() } else pump()
                 }
             }
 

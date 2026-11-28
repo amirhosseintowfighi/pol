@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import studio.virgule.pol.android.common.LinkLog
 import studio.virgule.pol.android.common.KeystoreIdentity
 import studio.virgule.pol.android.common.SafeLog
 import studio.virgule.pol.android.common.SecureStore
@@ -169,6 +170,7 @@ class ClientRepository private constructor(private val ctx: Context) {
         val started = ble.startScan(lowPower = attempt > 3) { found ->
             val now = System.currentTimeMillis()
             if (connection != null || (notOurs[found.device.address] ?: 0) > now) return@startScan
+            LinkLog.add("gateway found, signal ${found.rssi} dBm")
             ble.stopScan()
             connectResume(found)
         }
@@ -182,12 +184,14 @@ class ClientRepository private constructor(private val ctx: Context) {
         model.setLink(LinkState.CONNECTING)
         val conn = ble.Connection(found.device, object : BleCentral.ConnectionListener {
             override fun onReady(transport: LinkTransport) {
+                LinkLog.add("handshake: sending hello")
                 val l = ClientLink.resume(identity, transport, gw, object : ClientLink.Listener {
-                    override fun onEstablished() { handler.post { attempt = 0; model.onSessionUp() } }
+                    override fun onEstablished() { handler.post { LinkLog.add("session established"); attempt = 0; model.onSessionUp() } }
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
                         handler.post {
+                            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by gateway)" else ""}")
                             calls.linkLost()
                             if (reason == CloseReason.UNKNOWN_DEVICE || reason == CloseReason.AUTH_FAILED) {
                                 // Another person's gateway, or ours after it removed this phone.
@@ -286,7 +290,7 @@ class ClientRepository private constructor(private val ctx: Context) {
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
-                        handler.post { calls.linkLost(); if (_pairing.value !is PairingUi.Done) _pairing.value = PairingUi.Failed(reason) }
+                        handler.post { LinkLog.add("pairing link closed: ${reason.name}"); calls.linkLost(); if (_pairing.value !is PairingUi.Done) _pairing.value = PairingUi.Failed(reason) }
                     }
                 })
                 link = l

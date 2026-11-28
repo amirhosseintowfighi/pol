@@ -19,6 +19,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.filled.Person
@@ -198,3 +203,34 @@ fun AboutCard(version: String) {
         }
     }
 }
+
+/** Collapsible list of recent connection events (see [studio.virgule.pol.android.common.LinkLog]). */
+@Composable
+fun ConnectionLogCard() {
+    val entries by studio.virgule.pol.android.common.LinkLog.entries.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    SectionCard {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(stringResource(R.string.conn_log_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.conn_log_body), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            androidx.compose.material3.TextButton(onClick = { open = !open }, modifier = Modifier.padding(top = 4.dp)) {
+                Text(stringResource(if (open) R.string.conn_log_hide else R.string.conn_log_show))
+            }
+            if (open) {
+                // Log lines are English status text with numbers: keep them left-to-right in every language.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (entries.isEmpty()) Text(stringResource(R.string.conn_log_empty), style = MaterialTheme.typography.bodySmall)
+                        for (line in entries.asReversed()) {
+                            Text(line, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(vertical = 1.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

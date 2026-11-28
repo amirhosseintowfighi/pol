@@ -38,6 +38,7 @@ keys are never part of billing traffic**, and the billing module has no access t
 | Settings (feature switches, notification choices, demo mode) | SharedPreferences / UserDefaults, excluded from backup. | No. | — |
 | Notifications | Local. Content hidden unless "Show previews" is on; private on the lock screen. | No. | — |
 | Logs | Android logcat: short static messages, never content, numbers or keys; debug lines stripped in release. iOS: none. | No (nothing is uploaded). | — |
+| Connection log (Android, Settings) | Memory only: the last 60 Bluetooth events with status codes (for example "MTU 517", "link closed: TIMEOUT"). No numbers, names, messages, keys or addresses. Cleared when the app stops. | No. Shown on screen so you can take a screenshot if you choose to. | — |
 | About links (virgule.studio, source code) | — | Only if you tap them: your browser opens the page. The app itself sends nothing. | The website you open |
 | Diagnostics, crash reports, analytics, usage data | Not collected. | No. | — |
 | Billing data (future) | Provider's system. | Only `BillingRequest` fields, when a provider is configured. | The chosen payment provider only. |

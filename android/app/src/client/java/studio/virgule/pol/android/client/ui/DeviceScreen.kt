@@ -189,6 +189,7 @@ fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () ->
                     FilledTonalButton(onClick = { confirmErase = true }) { Text(stringResource(R.string.erase_all)) }
                 }
             }
+            studio.virgule.pol.android.ui.ConnectionLogCard()
             SectionTitle(stringResource(R.string.about_title))
             studio.virgule.pol.android.ui.AboutCard(remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty() })
             Spacer(Modifier.height(24.dp))

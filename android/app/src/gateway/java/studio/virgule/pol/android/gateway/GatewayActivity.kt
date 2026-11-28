@@ -284,6 +284,7 @@ private fun GatewayScreen() {
                         FilledTonalButton(onClick = { confirmReset = true }) { Text(stringResource(R.string.gw_reset)) }
                     }
                 }
+                studio.virgule.pol.android.ui.ConnectionLogCard()
                 SectionTitle(stringResource(R.string.about_title))
                 studio.virgule.pol.android.ui.AboutCard(remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty() })
                 Spacer(Modifier.height(32.dp))

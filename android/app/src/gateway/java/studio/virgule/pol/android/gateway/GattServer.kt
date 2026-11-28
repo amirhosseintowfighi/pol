@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.ParcelUuid
 import studio.virgule.pol.android.common.BleSpec
+import studio.virgule.pol.android.common.LinkLog
 import studio.virgule.pol.android.common.SafeLog
 import studio.virgule.pol.core.link.LinkTransport
 
@@ -59,7 +60,7 @@ class GattServer(
                 while (i < bytes.size) { val n = minOf(chunk, bytes.size - i); queue.addLast(bytes.copyOfRange(i, i + n)); i += n }
                 queuedBytes += bytes.size
                 if (queuedBytes > MAX_QUEUED_BYTES) {
-                    SafeLog.w("gatt", "client not reading; disconnecting")
+                    LinkLog.add("send queue full (${queuedBytes / 1024} KB): disconnecting")
                     close()
                     return@post
                 }
@@ -135,7 +136,7 @@ class GattServer(
             .addServiceUuid(ParcelUuid(BleSpec.SERVICE))
             .addManufacturerData(BleSpec.MANUFACTURER_ID, byteArrayOf(BleSpec.MARKER, flags.toByte()))
             .build()
-        runCatching { adv.startAdvertising(settings, data, advertiseCallback) }.onFailure { listener.onAdvertisingFailed(-2) }
+        runCatching { adv.startAdvertising(settings, data, advertiseCallback) }.onFailure { LinkLog.add("advertising error: ${it.javaClass.simpleName}"); listener.onAdvertisingFailed(-2) }
     }
 
     fun stop() {
@@ -150,7 +151,13 @@ class GattServer(
     fun disconnect(device: BluetoothDevice) { runCatching { server?.cancelConnection(device) } }
 
     private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            LinkLog.add("advertising started (pairing ${if (advertisingFlags and BleSpec.FLAG_PAIRING != 0) "open" else "closed"})")
+            handler.post { listener.onAdvertisingFailed(0) }
+        }
+
         override fun onStartFailure(errorCode: Int) {
+            LinkLog.add("advertising failed, code $errorCode")
             if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) return
             handler.post { advertisingFlags = -1; listener.onAdvertisingFailed(errorCode) }
         }
@@ -159,8 +166,10 @@ class GattServer(
     private val callback = object : BluetoothGattServerCallback() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             handler.post {
+                LinkLog.add("client ${if (newState == BluetoothProfile.STATE_CONNECTED) "connected" else "disconnected"}, status $status, ${connections.size} open")
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (connections.size >= MAX_CONNECTIONS) { server?.cancelConnection(device); return@post }
+                    if (connections.containsKey(device.address)) return@post
+                    if (connections.size >= MAX_CONNECTIONS) { LinkLog.add("too many connections: refused"); server?.cancelConnection(device); return@post }
                     val c = Connection(device)
                     connections[device.address] = c
                     listener.onConnected(device, c)
@@ -171,7 +180,7 @@ class GattServer(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-            handler.post { connections[device.address]?.mtu = mtu.coerceIn(23, BleSpec.DESIRED_MTU) }
+            handler.post { LinkLog.add("MTU $mtu"); connections[device.address]?.mtu = mtu.coerceIn(23, BleSpec.DESIRED_MTU) }
         }
 
         override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
@@ -186,6 +195,7 @@ class GattServer(
             val ok = descriptor.uuid == BleSpec.CCCD && value != null && value.size == 2
             if (responseNeeded) server?.sendResponse(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, 0, null)
             if (ok) handler.post {
+                LinkLog.add("client subscribed")
                 connections[device.address]?.let { it.subscribed = value!![0].toInt() and 0x01 != 0; it.pump() }
             }
         }
@@ -203,6 +213,6 @@ class GattServer(
     private companion object {
         const val MAX_CONNECTIONS = 3
         /** A peer that stops reading must not make the gateway buffer without bound. */
-        const val MAX_QUEUED_BYTES = 512 * 1024
+        const val MAX_QUEUED_BYTES = 2 * 1024 * 1024
     }
 }

@@ -64,6 +64,11 @@
     <string name="compare_body">Check that %1$s shows exactly this code. If it doesn\'t, someone else may be trying to connect: choose “Codes don\'t match”.</string>
     <string name="compare_title">Compare the code on both phones</string>
     <string name="compare_waiting">Now confirm the code on the gateway phone.</string>
+    <string name="conn_log_body">Bluetooth events since the app started, with status codes only: no numbers, names or messages. If connecting fails, send a screenshot of this to the developer.</string>
+    <string name="conn_log_empty">No events yet.</string>
+    <string name="conn_log_hide">Hide log</string>
+    <string name="conn_log_show">Show log</string>
+    <string name="conn_log_title">Connection log</string>
     <string name="contacts_empty_body">No contacts match your search.</string>
     <string name="contacts_off_body">Your gateway doesn\'t share contacts. Turn on “Share contacts” in the gateway app, or type a number on the keypad.</string>
     <string name="contacts_off_title">Contacts aren\'t shared</string>

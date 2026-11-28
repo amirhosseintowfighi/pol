@@ -64,6 +64,11 @@
     <string name="compare_body">مطمئن شوید %1$s دقیقاً همین کد را نشان می‌دهد. اگر یکسان نیست، ممکن است دستگاه دیگری در حال اتصال باشد؛ «کدها یکسان نیستند» را بزنید.</string>
     <string name="compare_title">کد را روی هر دو گوشی مقایسه کنید</string>
     <string name="compare_waiting">اکنون کد را روی گوشی دروازه تأیید کنید.</string>
+    <string name="conn_log_body">رویدادهای بلوتوث از زمان باز شدن اپ، فقط با کدهای وضعیت: بدون شماره، نام یا پیام. اگر اتصال برقرار نشد، از این بخش اسکرین‌شات بگیرید و برای توسعه‌دهنده بفرستید.</string>
+    <string name="conn_log_empty">هنوز رویدادی ثبت نشده است.</string>
+    <string name="conn_log_hide">بستن گزارش</string>
+    <string name="conn_log_show">نمایش گزارش</string>
+    <string name="conn_log_title">گزارش اتصال</string>
     <string name="contacts_empty_body">مخاطبی با این جست‌وجو پیدا نشد.</string>
     <string name="contacts_off_body">گوشی دروازه مخاطبین را به اشتراک نمی‌گذارد. «اشتراک مخاطبین» را در برنامهٔ دروازه روشن کنید یا شماره را با صفحه‌کلید وارد کنید.</string>
     <string name="contacts_off_title">مخاطبین به اشتراک گذاشته نشده‌اند</string>

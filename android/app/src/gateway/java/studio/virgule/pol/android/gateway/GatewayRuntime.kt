@@ -13,6 +13,7 @@ import android.provider.CallLog
 import android.telephony.TelephonyManager
 import studio.virgule.pol.android.common.KeystoreIdentity
 import studio.virgule.pol.android.common.SafeLog
+import studio.virgule.pol.android.common.LinkLog
 import studio.virgule.pol.android.common.SecureStore
 import studio.virgule.pol.android.gateway.audio.CallAudioBridge
 import studio.virgule.pol.core.audio.AudioFrame
@@ -204,7 +205,7 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
             publish()
         }
 
-        override fun onAdvertisingFailed(code: Int) { GatewayState.mutable.update { it.copy(advertisingError = code) } }
+        override fun onAdvertisingFailed(code: Int) { GatewayState.mutable.update { it.copy(advertisingError = code.takeIf { c -> c != 0 }) } }
     }
 
     private fun linkListener(address: String): GatewayLink.Listener = object : GatewayLink.Listener {
@@ -222,14 +223,14 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
         }
 
         override fun onEstablished(client: TrustedPeer) {
-            SafeLog.d("link", "session established")
+            LinkLog.add("session established")
             publish()
         }
 
         override fun onMessage(client: TrustedPeer, json: String) {
             val link = links[address] ?: return
             val env = Wire.decode(json) ?: return
-            handle(link, client, env)
+            handle(link, client, env, address)
         }
 
         override fun onAudio(client: TrustedPeer, frame: ByteArray) {
@@ -241,6 +242,7 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
         }
 
         override fun onClosed(client: TrustedPeer?, reason: CloseReason, byPeer: Boolean) {
+            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by client)" else ""}")
             if (pairingAddresses.remove(address)) {
                 GatewayState.mutable.update { it.copy(pairingRequest = null, pairingResult = "failed:${reason.name}") }
                 GatewayNotifications.clearPairing(ctx)
@@ -341,7 +343,25 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
 
     private fun appVersion() = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
 
-    private fun handle(link: GatewayLink, client: TrustedPeer, env: Envelope) {
+    /**
+     * Sends a batch (the sync) without flooding the Bluetooth queue: the next message goes out only once the
+     * backlog is small, so a phone with thousands of texts doesn't overflow the queue and drop the connection.
+     */
+    private fun sendPaced(link: GatewayLink, address: String, msgs: List<String>, from: Int = 0) {
+        var i = from
+        while (i < msgs.size) {
+            if (!link.isEstablished || links[address] !== link) return
+            if ((transports[address]?.backlog ?: 0) > PACE_BYTES) {
+                val next = i
+                handler.postDelayed({ sendPaced(link, address, msgs, next) }, 30)
+                return
+            }
+            reply(link, msgs[i]); i++
+        }
+        if (from == 0 || i == msgs.size) LinkLog.add("sync sent: ${msgs.size} messages")
+    }
+
+    private fun handle(link: GatewayLink, client: TrustedPeer, env: Envelope, address: String) {
         when (env.t) {
             T.SYNC -> {
                 val req = Wire.body(env, SyncReq.serializer()) ?: return error(link, env, Err.INVALID)
@@ -359,8 +379,8 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
                         msgs += Wire.pages(contacts, 100) { l, more -> Wire.encode(T.CONTACTS_PAGE, ContactsPage.serializer(), ContactsPage(l, more, first)).also { first = false } }
                     }
                     handler.post {
-                        msgs.forEach { reply(link, it) }
-                        reply(link, Wire.encode(T.CALL_STATE, CallStates.serializer(), CallStates(liveCalls.values.toList())))
+                        LinkLog.add("sync: ${sms.size} texts, ${calls.size} calls, ${contacts?.size ?: 0} contacts")
+                        sendPaced(link, address, msgs + Wire.encode(T.CALL_STATE, CallStates.serializer(), CallStates(liveCalls.values.toList())))
                     }
                 }
             }
@@ -639,3 +659,6 @@ class RateLimiter {
         return true
     }
 }
+
+/** Keep at most this much queued for Bluetooth while sending a sync. */
+private const val PACE_BYTES = 24 * 1024
