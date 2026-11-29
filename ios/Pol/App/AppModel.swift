@@ -40,6 +40,19 @@ final class AppModel {
     private(set) var ussd: UssdReply?
     var lastError: String?
     private(set) var pingMs: Int?
+    /// When `status` was received: shown next to it, and the status is marked out of date when old or disconnected.
+    private(set) var statusAt: Date?
+    /// Why the last attempt to reach the gateway failed, when the user can act on it ("notRecognised", "noAnswer").
+    private(set) var linkProblem: String?
+    /// Session up and sync sent; `.connected` waits for the gateway's first answer (data really flows).
+    @ObservationIgnored private var awaitingFirstMessage = false
+    /// Close a session after this long without receiving anything (the gateway pings about every 40 s).
+    static let idleTimeout: TimeInterval = 90
+    static let statusStaleAfter: TimeInterval = 150
+    var statusIsStale: Bool {
+        guard status != nil, link == .connected, let t = statusAt else { return true }
+        return Date().timeIntervalSince(t) > Self.statusStaleAfter
+    }
 
     // Settings (non-sensitive, on-device only)
     private(set) var notificationsEnabled: Bool
@@ -202,7 +215,8 @@ final class AppModel {
     private func sessionUp() {
         let smsSince = messages.values.filter { $0.id > 0 }.map(\.id).max() ?? 0
         let callsSince = calls.map(\.id).max() ?? 0
-        link = .connected
+        link = .connecting
+        awaitingFirstMessage = true
         attempt = 0
         lastError = nil
         send(Wire.encode(MsgType.sync, SyncReq(smsSince: smsSince, callsSince: callsSince, contacts: true, client: UIDevice.current.name), id: takeId()))
@@ -223,7 +237,7 @@ final class AppModel {
         linkEngine?.tick()
         expirePending()
         ticks += 1
-        if ticks % 5 == 0, !inBackground, link == .connected, !demo {
+        if ticks % 4 == 0, !inBackground, link == .connected, !demo {
             send(Wire.encode(MsgType.ping, Ping(ts: Int64(Date().timeIntervalSince1970 * 1000)), id: takeId()))
         }
     }
@@ -287,15 +301,21 @@ final class AppModel {
 
     private func resetData() {
         status = nil; messages = [:]; calls = []; contacts = []; liveCalls = []; ussd = nil; lastError = nil
-        pendingSends = [:]; contactsBuffer = []
+        pendingSends = [:]; contactsBuffer = []; statusAt = nil; linkProblem = nil; awaitingFirstMessage = false
     }
 
     // MARK: Messages from the gateway
 
     private func handle(_ json: String) {
         guard let e = Wire.decode(json) else { return }
+        if awaitingFirstMessage {
+            // The gateway answered over the encrypted session: ready for data.
+            awaitingFirstMessage = false
+            link = .connected
+            linkProblem = nil
+        }
         switch e.type {
-        case MsgType.status: if let s = Wire.body(e, GatewayStatus.self) { status = s }
+        case MsgType.status: if let s = Wire.body(e, GatewayStatus.self) { status = s; statusAt = Date() }
         case MsgType.smsPage:
             if let p = Wire.body(e, SmsPage.self) { for m in p.items.map(clean) { messages[m.key] = m } }
         case MsgType.smsNew:
@@ -554,6 +574,7 @@ extension AppModel: BleCentralDelegate, ClientLinkDelegate {
         else { c.close(); return }
         let l = ClientLink(identity: id, transport: c, mode: mode)
         l.delegate = self
+        l.idleTimeout = Self.idleTimeout
         linkEngine = l
         l.start()
     }
@@ -561,6 +582,7 @@ extension AppModel: BleCentralDelegate, ClientLinkDelegate {
     func bleBytes(_ data: Data) { linkEngine?.receive(data) }
 
     func bleDisconnected(_ p: CBPeripheral) {
+        awaitingFirstMessage = false
         linkEngine?.transportClosed(); linkEngine = nil; connection = nil
         callKit.linkLost()
         if running && !demo && gateway != nil { link = .reconnecting; scheduleRetry() }
@@ -586,8 +608,11 @@ extension AppModel: BleCentralDelegate, ClientLinkDelegate {
     func linkAudio(_ frame: Data) { callKit.receiveAudio(frame) }
 
     func linkClosed(_ reason: CloseReason, byPeer: Bool) {
-        if let p = connection?.peripheral, reason == .unknownDevice || reason == .authFailed {
+        if let p = connection?.peripheral, reason == .unknownDevice || reason == .authFailed || reason == .revoked {
             notOurs[p.identifier] = Date().addingTimeInterval(600) // someone else's gateway, or ours after it removed us
+            if gateway != nil { linkProblem = "notRecognised" }
+        } else if reason == .timeout, link != .connected, gateway != nil {
+            linkProblem = "noAnswer"
         }
         switch pairing {
         case .connecting, .compare: pairing = .failed(reason); UINotificationFeedbackGenerator().notificationOccurred(.error)

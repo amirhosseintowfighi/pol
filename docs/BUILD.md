@@ -4,7 +4,7 @@
 
 | Path | What |
 |---|---|
-| `core/` | Kotlin/JVM library: protocol, crypto handshake, validation, client model, demo gateway, billing model. No Android or network dependencies. |
+| `core/` | Kotlin/JVM library: protocol, crypto handshake, validation, client model, demo gateway. No Android or network dependencies. |
 | `android/` | One Android app with two flavors: `gateway` (holds the SIMs) and `client` (Android 12+). Uses `core` via an included build. |
 | `ios/` | SwiftUI iPhone client (iOS 18+), generated with XcodeGen from `project.yml`. |
 | `protocol/` | Wire specification and test vectors shared by all implementations. |

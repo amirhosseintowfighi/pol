@@ -6,7 +6,7 @@ fail=0
 say() { echo "privacy-check: $*"; fail=1; }
 
 APP_SRC="android/app/src ios/Pol core/src/main"
-# 1. No networking APIs in app code (billing integrations must live in a separate, reviewed module).
+# 1. No networking APIs in app code.
 if grep -rnE 'java\.net\.(URL|HttpURLConnection|Socket)|okhttp|retrofit|ktor|URLSession|NWConnection|WKWebView|android\.webkit|Firebase|Crashlytics|Sentry|Analytics|AdMob|AppsFlyer|Amplitude|Mixpanel' $APP_SRC; then
   say "network / telemetry API found in app code"
 fi

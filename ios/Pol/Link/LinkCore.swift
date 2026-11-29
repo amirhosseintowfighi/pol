@@ -211,6 +211,10 @@ final class ClientLink {
     private var peerConfirmed = false
     private(set) var closed = false
     private var deadline = Date.distantFuture
+    /// Liveness (mirrors the Kotlin `idleTimeoutMs`): once the session is up, `tick()` closes it with `.timeout` when
+    /// nothing has arrived for this long, so a half-dead Bluetooth link can't look connected for ever. 0 = off.
+    var idleTimeout: TimeInterval = 0
+    private var lastReceived = Date()
 
     var isEstablished: Bool { state == .established && !closed }
 
@@ -234,7 +238,13 @@ final class ClientLink {
         deadline = Date().addingTimeInterval(Self.handshakeTimeout)
     }
 
-    func tick() { if !closed && Date() >= deadline { finish(.timeout, byPeer: false, sendReject: true) } }
+    func tick() {
+        guard !closed else { return }
+        if Date() >= deadline { finish(.timeout, byPeer: false, sendReject: true) }
+        else if state == .established, idleTimeout > 0, Date().timeIntervalSince(lastReceived) >= idleTimeout {
+            finish(.timeout, byPeer: false, sendReject: true)
+        }
+    }
 
     func confirmSas() {
         guard !closed, state == .awaitConfirms, !localConfirmed else { return }
@@ -263,6 +273,7 @@ final class ClientLink {
 
     func receive(_ bytes: Data) {
         guard !closed else { return }
+        lastReceived = Date()
         do {
             for (type, body) in try reader.feed(bytes) {
                 if closed { return }
@@ -335,6 +346,7 @@ final class ClientLink {
             guard c == .finish, payload.isEmpty else { throw LinkError(reason: .malformed) }
             state = .established
             deadline = .distantFuture
+            lastReceived = Date()
             delegate?.linkEstablished()
 
         case .established:
@@ -355,6 +367,7 @@ final class ClientLink {
         guard localConfirmed, peerConfirmed, state == .awaitConfirms, let g = pending else { return }
         state = .established
         deadline = .distantFuture
+        lastReceived = Date()
         delegate?.linkPaired(g)
         delegate?.linkEstablished()
     }

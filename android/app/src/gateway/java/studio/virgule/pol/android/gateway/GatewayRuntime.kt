@@ -193,22 +193,30 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
         override fun onConnected(device: BluetoothDevice, transport: GattServer.Connection) {
             devices[device.address] = device
             transports[device.address] = transport
-            links[device.address] = GatewayLink(identity, transport, settings.name, paired, pairing, linkListener(device.address))
+            var self: GatewayLink? = null
+            val link = GatewayLink(identity, transport, settings.name, paired, pairing, linkListener(device.address) { self })
+            self = link
+            // A client that goes silent (out of range without a clean disconnect, app killed) must not hold one of
+            // the three connection slots for ever. Clients answer the gateway's ping, so 150 s is never hit by a
+            // live client.
+            link.idleTimeoutMs = IDLE_TIMEOUT_MS
+            links[device.address] = link
         }
 
         override fun onBytes(device: BluetoothDevice, bytes: ByteArray) { links[device.address]?.onBytes(bytes) }
 
         override fun onDisconnected(device: BluetoothDevice) {
-            links.remove(device.address)?.onTransportClosed()
+            // Forget the device first, so closing the old link can never cancel a newer connection from it.
             devices.remove(device.address)
             transports.remove(device.address)
+            links.remove(device.address)?.onTransportClosed()
             publish()
         }
 
         override fun onAdvertisingFailed(code: Int) { GatewayState.mutable.update { it.copy(advertisingError = code.takeIf { c -> c != 0 }) } }
     }
 
-    private fun linkListener(address: String): GatewayLink.Listener = object : GatewayLink.Listener {
+    private fun linkListener(address: String, self: () -> GatewayLink?): GatewayLink.Listener = object : GatewayLink.Listener {
         override fun onPairingRequest(sas: String, clientName: String, clientFingerprint: String) {
             pairingAddresses += address
             GatewayState.mutable.update { it.copy(pairingRequest = PairingRequest(sas, clientName, clientFingerprint)) }
@@ -242,14 +250,16 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
         }
 
         override fun onClosed(client: TrustedPeer?, reason: CloseReason, byPeer: Boolean) {
-            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by client)" else ""}${links[address]?.closeDetail?.let { " - $it" } ?: ""}")
+            LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by client)" else ""}${self()?.closeDetail?.let { " - $it" } ?: ""}")
+            // Only clean up if this link is still the current one for the address (a reconnect may have replaced it).
+            if (links[address] === self()) links.remove(address)
             if (pairingAddresses.remove(address)) {
                 GatewayState.mutable.update { it.copy(pairingRequest = null, pairingResult = "failed:${reason.name}") }
                 GatewayNotifications.clearPairing(ctx)
             }
             if (!pairing.isOpen) gatt.advertise(false)
             if (audioWanted?.second == address) stopAudio(notify = false)
-            devices[address]?.let { gatt.disconnect(it) }
+            if (reason != CloseReason.TRANSPORT && links[address] == null) devices[address]?.let { gatt.disconnect(it) }
             publish()
         }
     }
@@ -260,6 +270,8 @@ class GatewayRuntime(private val ctx: Context, private val handler: Handler) {
             links.values.toList().forEach { it.tick() }
             if (GatewayState.ui.value.pairingOpenUntil > 0 && !pairing.isOpen) { gatt.advertise(false); publish() }
             if (++n % 30 == 0) broadcastStatus() // every ~60 s while running
+            // Liveness: clients answer with a pong, which keeps both sides' idle timers fresh. Every ~40 s.
+            if (n % 20 == 10) broadcast(Wire.encode(T.PING, Ping.serializer(), Ping(System.currentTimeMillis())))
             handler.postDelayed(this, 2000)
         }
     }
@@ -659,6 +671,9 @@ class RateLimiter {
         return true
     }
 }
+
+/** Close a session after this long without receiving anything from the client. */
+private const val IDLE_TIMEOUT_MS = 150_000L
 
 /** Keep at most this much queued for Bluetooth while sending a sync. */
 private const val PACE_BYTES = 24 * 1024

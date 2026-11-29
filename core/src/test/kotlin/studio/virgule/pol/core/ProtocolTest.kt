@@ -1,10 +1,5 @@
 package studio.virgule.pol.core
 
-import studio.virgule.pol.core.billing.Entitlement
-import studio.virgule.pol.core.billing.OfferTerms
-import studio.virgule.pol.core.billing.Plan
-import studio.virgule.pol.core.billing.TransferReference
-import studio.virgule.pol.core.billing.UnconfiguredBillingProvider
 import studio.virgule.pol.core.client.ClientModel
 import studio.virgule.pol.core.client.ClientSnapshot
 import studio.virgule.pol.core.client.LinkState
@@ -24,9 +19,6 @@ import studio.virgule.pol.core.proto.SmsPage
 import studio.virgule.pol.core.proto.T
 import studio.virgule.pol.core.proto.Validate
 import studio.virgule.pol.core.proto.Wire
-import kotlinx.coroutines.runBlocking
-import java.time.Instant
-import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -164,25 +156,6 @@ class ProtocolTest {
         model.setLink(LinkState.CONNECTED)
         assertEquals(ClientModel.ActionResult.Ok, model.retry(failed.cmid!!))
         assertTrue(sent.single().contains(failed.cmid!!))
-    }
-
-    @Test fun subscriptionTermsAndBoundary() {
-        val tehran = ZoneId.of("Asia/Tehran")
-        val start = Instant.parse("2027-01-31T08:00:00Z")
-        val terms = OfferTerms.startingAt(start, tehran)
-        assertEquals(Instant.parse("2027-02-28T08:00:00Z"), terms.trialEnd)
-        assertEquals(500_000L, terms.priceTomans)
-        assertEquals(5_000_000L, Plan.PRICE_RIALS)
-        val provider = UnconfiguredBillingProvider()
-        assertFalse(provider.configured)
-        runBlocking {
-            assertEquals(Entitlement.NotConfigured, provider.refresh("x"))
-            assertTrue(provider.startCheckout(studio.virgule.pol.core.billing.BillingRequest(Plan.ID, "x", Plan.PRICE_RIALS)).isFailure)
-        }
-        assertFalse(Entitlement.NotConfigured.unlocksPaidFeatures)
-        assertFalse(Entitlement.PendingVerification("123456", start).unlocksPaidFeatures, "an unverified transfer grants nothing")
-        assertEquals("1234567890", TransferReference.normalize("۱۲۳۴ ۵۶۷۸۹۰"))
-        assertNull(TransferReference.normalize("12ab"))
     }
 
     companion object {

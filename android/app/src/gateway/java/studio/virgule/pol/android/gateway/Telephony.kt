@@ -103,10 +103,24 @@ class Telephony(private val ctx: Context, private val handler: Handler) {
                 carrier = info.carrierName?.toString().orEmpty().take(40),
                 signal = level?.coerceIn(0, 4),
                 network = net,
-                service = if (level == null) "unknown" else "in",
+                service = serviceState(tm),
                 roaming = runCatching { tm.isNetworkRoaming }.getOrDefault(false),
+                embedded = if (Build.VERSION.SDK_INT >= 28) info.isEmbedded else null,
             )
         }
+    }
+
+    /**
+     * Registration state from the public ServiceState API (READ_PHONE_STATE). Android 10 and 11 also want a
+     * location permission for it, which this app never asks for: there the answer is "unknown", not a guess.
+     */
+    @SuppressLint("MissingPermission")
+    private fun serviceState(tm: TelephonyManager): String = when (runCatching { tm.serviceState?.state }.getOrNull()) {
+        android.telephony.ServiceState.STATE_IN_SERVICE -> "in"
+        android.telephony.ServiceState.STATE_OUT_OF_SERVICE -> "none"
+        android.telephony.ServiceState.STATE_EMERGENCY_ONLY -> "emergency"
+        android.telephony.ServiceState.STATE_POWER_OFF -> "off"
+        else -> "unknown"
     }
 
     private fun networkName(type: Int): String? = when (type) {

@@ -59,7 +59,8 @@ Check the regulations that apply to you.
 | Recent calls | ✅ | Gateway "Recent calls" |
 | Contacts and favourites | ✅ Opt-in | Gateway "Share contacts" (off by default). Manual entry always works. |
 | Carrier codes (USSD), e.g. balance, call forwarding `**21*…#` | ✅ | Gateway "Carrier codes", Android 8+. Results depend on the carrier; some MMI codes are refused by Android. |
-| SIM PIN, APN, VoLTE, preferred network, hotspot | ❌ | Need carrier privileges or system permissions. Shown as unavailable. |
+| SIM PIN, APN, VoLTE, preferred network, hotspot | ❌ | Need carrier privileges or system permissions. Shown as unavailable. Hotspot: since Android 8 there is no public API for an ordinary app to switch Wi-Fi tethering on or off (`TetheringManager.startTethering` needs the system-only `TETHER_PRIVILEGED`; `WifiManager.setWifiApEnabled` is hidden and blocked). `startLocalOnlyHotspot` exists, but it creates a separate network without internet and with random credentials, so it is not the phone's hotspot. Pol does not use root, accessibility automation or hidden APIs to get around this. |
+| SIM type (eSIM or card), service state | ✅ / ⚠️ | `SubscriptionInfo.isEmbedded` (Android 9+). Service state from `ServiceState`; on Android 10–11 it needs a location permission Pol never asks for, so it shows as unknown there. |
 | Notifications on the client | ✅ Opt-in | Previews off by default. |
 | Demo mode | ✅ | Simulated gateway in memory. It can't dial or send: it has no Bluetooth, telephony or network access. |
 | Persian / English, right-to-left | ✅ | Numbers and codes are isolated left-to-right. Android dates use the Solar Hijri calendar in Persian. iOS follows the system calendar setting. |

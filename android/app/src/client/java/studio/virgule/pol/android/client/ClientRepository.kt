@@ -58,7 +58,7 @@ class ClientRepository private constructor(private val ctx: Context) {
     private var connection: BleCentral.Connection? = null
     private var demo: DemoGateway? = null
     private var running = false
-    private var attempt = 0
+    private val reconnect = studio.virgule.pol.core.link.ReconnectPolicy(System::currentTimeMillis)
     private val notOurs = HashMap<String, Long>() // address -> until
     private val pairingCandidates = LinkedHashMap<String, BleCentral.Found>()
 
@@ -142,13 +142,15 @@ class ClientRepository private constructor(private val ctx: Context) {
         if (demo != null || gateway == null || running) return@post
         if (!hasBluetoothPermissions()) { model.setLink(LinkState.SEARCHING); return@post }
         running = true
-        attempt = 0
+        reconnect.reset()
         scanForGateway()
     }
 
     fun stopLink() {
         running = false
         handler.removeCallbacks(retry)
+        handler.removeCallbacks(scanRestart)
+        handler.removeCallbacks(tick)
         ble.stopScan()
         link?.close(); link = null
         connection?.close(); connection = null
@@ -157,36 +159,48 @@ class ClientRepository private constructor(private val ctx: Context) {
     private val retry = Runnable { if (running) scanForGateway() }
 
     private fun scheduleRetry() {
-        val delay = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000)[attempt.coerceAtMost(4)]
-        attempt++
+        // Bounded exponential backoff (1 s … 30 s, never giving up on the paired gateway). One pending retry at most.
+        val delay = reconnect.nextRetryDelayMs()
         handler.removeCallbacks(retry)
+        handler.removeCallbacks(scanRestart)
         handler.postDelayed(retry, delay)
     }
+
+    /** One scan window ends without finding the gateway: stop and retry later. Only one is ever pending. */
+    private val scanRestart = Runnable { if (running && connection == null) { ble.stopScan(); scheduleRetry() } }
 
     private fun scanForGateway() {
         if (!running || connection != null) return
         if (!ble.bluetoothOn) { model.setLink(LinkState.BLUETOOTH_OFF); scheduleRetry(); return }
+        // Android silently returns nothing after ~5 scan starts in 30 s; wait out the window instead.
+        val wait = reconnect.nextScanDelayMs()
+        if (wait > 0) { handler.removeCallbacks(retry); handler.postDelayed(retry, wait); return }
         model.setLink(if (_state.value.status == null) LinkState.SEARCHING else LinkState.RECONNECTING)
-        val started = ble.startScan(lowPower = attempt > 3) { found ->
+        val started = ble.startScan(lowPower = reconnect.lowPower) { found ->
             val now = System.currentTimeMillis()
             if (connection != null || (notOurs[found.device.address] ?: 0) > now) return@startScan
             LinkLog.add("gateway found, signal ${found.rssi} dBm")
             ble.stopScan()
+            handler.removeCallbacks(scanRestart)
             connectResume(found)
         }
-        if (!started) scheduleRetry()
-        // Restart the scan periodically: Android throttles long-running scans.
-        handler.postDelayed({ if (running && connection == null) { ble.stopScan(); scheduleRetry() } }, 25_000)
+        if (!started) { scheduleRetry(); return }
+        reconnect.onScanStarted()
+        // Restart the scan periodically: Android throttles long-running scans. Replaces any earlier timer, so an old
+        // timer can never cut a newer scan short.
+        handler.removeCallbacks(scanRestart)
+        handler.postDelayed(scanRestart, 25_000)
     }
 
     private fun connectResume(found: BleCentral.Found) {
         val gw = gateway ?: return
         model.setLink(LinkState.CONNECTING)
-        val conn = ble.Connection(found.device, object : BleCentral.ConnectionListener {
+        lateinit var conn: BleCentral.Connection
+        conn = ble.Connection(found.device, object : BleCentral.ConnectionListener {
             override fun onReady(transport: LinkTransport) {
                 LinkLog.add("handshake: sending hello")
                 val l = ClientLink.resume(identity, transport, gw, object : ClientLink.Listener {
-                    override fun onEstablished() { handler.post { LinkLog.add("session established"); attempt = 0; model.onSessionUp() } }
+                    override fun onEstablished() { handler.post { LinkLog.add("session established"); reconnect.reset(); model.onSessionUp() } }
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
@@ -194,19 +208,25 @@ class ClientRepository private constructor(private val ctx: Context) {
                         handler.post {
                             LinkLog.add("link closed: ${reason.name}${if (byPeer) " (by gateway)" else ""}${detail?.let { " - $it" } ?: ""}")
                             calls.linkLost()
-                            if (reason == CloseReason.UNKNOWN_DEVICE || reason == CloseReason.AUTH_FAILED) {
-                                // Another person's gateway, or ours after it removed this phone.
+                            if (reason == CloseReason.UNKNOWN_DEVICE || reason == CloseReason.AUTH_FAILED || reason == CloseReason.REVOKED) {
+                                // Another person's gateway, or ours after it removed this phone (or was reinstalled).
+                                // Keep trying (it may be a neighbour's), but tell the user what to do if it is ours.
                                 notOurs[found.device.address] = System.currentTimeMillis() + 10 * 60_000L
+                                model.setProblem(studio.virgule.pol.core.client.LinkProblem.NOT_RECOGNISED)
+                            } else if (reason == CloseReason.TIMEOUT && _state.value.link != LinkState.CONNECTED) {
+                                model.setProblem(studio.virgule.pol.core.client.LinkProblem.NO_ANSWER)
                             }
                         }
                     }
                 })
+                l.idleTimeoutMs = IDLE_TIMEOUT_MS
                 link = l
                 l.start()
-                handler.post(tick)
+                startTick()
             }
             override fun onBytes(bytes: ByteArray) { link?.onBytes(bytes) }
             override fun onDisconnected() {
+                if (connection !== conn) return // an older connection reporting late: not ours to clean up
                 link?.onTransportClosed(); link = null; connection = null
                 calls.linkLost()
                 if (running) { model.setLink(LinkState.RECONNECTING); scheduleRetry() }
@@ -222,10 +242,13 @@ class ClientRepository private constructor(private val ctx: Context) {
             val l = link ?: return
             l.tick()
             model.expirePending()
-            if (++n % 12 == 0) model.ping() // ~ every 60 s
+            if (++n % 4 == 0) model.ping() // ~ every 20 s: keeps the gateway's idle timer fresh, measures latency
             handler.postDelayed(this, 5_000)
         }
     }
+
+    /** Exactly one tick loop, however often the link is (re)established. */
+    private fun startTick() { handler.removeCallbacks(tick); handler.post(tick) }
 
     private fun onLinkMessage(json: String) {
         val env = Wire.decode(json) ?: return
@@ -280,14 +303,15 @@ class ClientRepository private constructor(private val ctx: Context) {
     private fun connectPair(found: BleCentral.Found) {
         ble.stopScan()
         _pairing.value = PairingUi.Connecting
-        val conn = ble.Connection(found.device, object : BleCentral.ConnectionListener {
+        lateinit var conn: BleCentral.Connection
+        conn = ble.Connection(found.device, object : BleCentral.ConnectionListener {
             override fun onReady(transport: LinkTransport) {
                 val l = ClientLink.pair(identity, transport, deviceName(), object : ClientLink.Listener {
                     override fun onSasReady(sas: String, gatewayName: String, gatewayFingerprint: String) {
                         _pairing.value = PairingUi.Compare(sas, gatewayName, gatewayFingerprint, waitingForGateway = false)
                     }
                     override fun onPaired(gateway: TrustedPeer) { handler.post { saveGateway(gateway); _pairing.value = PairingUi.Done(gateway.name) } }
-                    override fun onEstablished() { handler.post { running = true; attempt = 0; model.reset(LinkState.CONNECTED); model.onSessionUp(); handler.post(tick) } }
+                    override fun onEstablished() { handler.post { running = true; reconnect.reset(); model.reset(LinkState.CONNECTING); model.onSessionUp(); startTick() } }
                     override fun onMessage(json: String) { handler.post { onLinkMessage(json) } }
                     override fun onAudio(frame: ByteArray) { calls.onAudioFrame(frame) }
                     override fun onClosed(reason: CloseReason, byPeer: Boolean) {
@@ -295,13 +319,16 @@ class ClientRepository private constructor(private val ctx: Context) {
                         handler.post { LinkLog.add("pairing link closed: ${reason.name}${detail?.let { " - $it" } ?: ""}"); calls.linkLost(); if (_pairing.value !is PairingUi.Done) _pairing.value = PairingUi.Failed(reason) }
                     }
                 })
+                l.idleTimeoutMs = IDLE_TIMEOUT_MS
                 link = l
                 l.start()
-                handler.post(tick)
+                startTick()
             }
             override fun onBytes(bytes: ByteArray) { link?.onBytes(bytes) }
             override fun onDisconnected() {
+                if (connection !== conn) return
                 link?.onTransportClosed(); link = null; connection = null
+                calls.linkLost()
                 if (running && gateway != null) { model.setLink(LinkState.RECONNECTING); scheduleRetry() }
             }
         })
@@ -367,6 +394,11 @@ class ClientRepository private constructor(private val ctx: Context) {
     }
 
     companion object {
+        /**
+         * Close a session after this long without receiving anything. The gateway pings about every 40 s and sends
+         * its status every 60 s, and answers this phone's ping every 20 s, so only a dead link gets here.
+         */
+        const val IDLE_TIMEOUT_MS = 90_000L
         @Volatile private var instance: ClientRepository? = null
         fun get(ctx: Context): ClientRepository = instance ?: synchronized(this) {
             instance ?: ClientRepository(ctx.applicationContext).also { instance = it }

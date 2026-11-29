@@ -57,11 +57,10 @@ A release is built automatically when a version tag is pushed (`.github/workflow
 
 | Part | State |
 |---|---|
-| Protocol and crypto core (`core/`) | Implemented. 35 unit tests pass (handshakes, attacks, codecs, audio over the encrypted link), cross-checked against an independent Python implementation. |
+| Protocol and crypto core (`core/`) | Implemented. 44 unit tests pass (handshakes, attacks, codecs, audio over the encrypted link, two-peer end-to-end data flow, reconnect and liveness), cross-checked against an independent Python implementation. |
 | Android gateway and client (`android/`) | Implemented. All Kotlin type-checks against the Android 16 framework and Compose APIs. **Not yet built with the Android Gradle Plugin or run on devices.** |
 | iPhone client (`ios/`) | Implemented in SwiftUI with CallKit and libopus. Vendored libopus compiled and interop-tested against the Android codec. **The app itself is not yet compiled or run** (needs Xcode). |
 | Call audio (HD) | Implemented both ways, Opus wideband. **Not yet run on any phone**; depends on the gateway phone allowing call-audio interception. |
-| Subscription | Terms and model implemented; **no payment provider integrated**, nothing locked. See [BILLING.md](docs/BILLING.md). |
 
 ## Documentation
 
@@ -70,7 +69,7 @@ A release is built automatically when a version tag is pushed (`.github/workflow
 - [Compatibility and registered/unregistered phones](docs/COMPATIBILITY.md)
 - [Privacy and data flow](docs/PRIVACY.md) · [Permissions](docs/PERMISSIONS.md)
 - [Threat model and security review](docs/THREAT_MODEL.md) · [Security policy](SECURITY.md)
-- [Subscription and payment boundary](docs/BILLING.md) · [Building, testing, dependencies](docs/BUILD.md)
+- [Building, testing, dependencies](docs/BUILD.md)
 
 ## License and credits
 
