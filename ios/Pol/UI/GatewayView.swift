@@ -17,12 +17,20 @@ struct GatewayView: View {
                         }
                     }
                     LabeledContent(L("gateway.connection"), value: linkText)
+                    if let p = model.linkProblem {
+                        Text(L(p == "notRecognised" ? "problem.notRecognised" : "problem.noAnswer")).font(.callout).foregroundStyle(.red)
+                    }
+                    if let t = model.statusAt, !model.demo {
+                        // When the status was received; marked out of date rather than shown as current.
+                        Text(L(model.statusIsStale ? "status.stale %@" : "status.updated %@", t.formatted(date: .omitted, time: .shortened)))
+                            .font(.caption).foregroundStyle(model.statusIsStale ? .red : .secondary)
+                    }
                     ForEach(model.status?.sims ?? [], id: \.subId) { sim in
                         HStack {
                             Image(systemName: "simcard").foregroundStyle(.secondary)
                             VStack(alignment: .leading) {
                                 Text(verbatim: sim.displayLabel)
-                                Text(verbatim: [sim.carrier, sim.network, sim.roaming == true ? L("gateway.roaming") : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text(verbatim: [sim.carrier, sim.network, simKind(sim), serviceText(sim), sim.roaming == true ? L("gateway.roaming") : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -61,8 +69,6 @@ struct GatewayView: View {
                         Button(L("demo.exit"), role: .destructive) { model.exitDemo() }
                     } header: { Text(L("demo.title")) } footer: { Text(L("demo.footer")) }
                 }
-
-                Section(L("sub.title")) { NavigationLink(L("sub.plan")) { SubscriptionView() } }
 
                 Section {
                     Label(L("privacy.body"), systemImage: "lock.shield").font(.callout)
@@ -123,35 +129,21 @@ struct GatewayView: View {
         }
     }
 
+    private func simKind(_ sim: SimInfo) -> String? {
+        switch sim.embedded { case true?: return L("sim.esim"); case false?: return L("sim.physical"); case nil: return nil }
+    }
+
+    private func serviceText(_ sim: SimInfo) -> String? {
+        switch sim.service {
+        case "none": return L("sim.noService")
+        case "emergency": return L("sim.emergencyOnly")
+        case "off": return L("sim.radioOff")
+        default: return nil
+        }
+    }
+
     private func feature(_ title: String, _ on: Bool?) -> some View {
         LabeledContent(title, value: on == true ? L("f.available") : (on == false ? L("f.off") : L("f.unknown")))
-    }
-}
-
-/// Plan terms shown in full before any commitment. No payment provider is configured, so nothing can be bought
-/// and nothing is locked. See docs/BILLING.md.
-struct SubscriptionView: View {
-    private let start = Date()
-    private var trialEnd: Date { Calendar.current.date(byAdding: .month, value: 1, to: start) ?? start }
-    static let priceTomans: Int64 = 500_000
-
-    var body: some View {
-        Form {
-            Section {
-                Text(L("sub.terms %@", Fmt.number(Self.priceTomans)))
-                LabeledContent(L("sub.trialStart"), value: start.formatted(date: .long, time: .omitted))
-                LabeledContent(L("sub.trialEnd"), value: trialEnd.formatted(date: .long, time: .omitted))
-                LabeledContent(L("sub.renewal"), value: L("sub.renewalValue %@ %@", Fmt.number(Self.priceTomans), trialEnd.formatted(date: .long, time: .omitted)))
-                Text(L("sub.cancel")).font(.callout).foregroundStyle(.secondary)
-            } header: { Text(L("sub.plan")) }
-            Section {
-                Label(L("sub.unavailable"), systemImage: "creditcard.trianglebadge.exclamationmark")
-                Text(L("sub.unavailableBody")).font(.callout).foregroundStyle(.secondary)
-                Button(L("sub.payOnline")) {}.disabled(true)
-                Button(L("sub.cardToCard")) {}.disabled(true)
-            } footer: { Text(L("sub.footer")) }
-        }
-        .navigationTitle(L("sub.title"))
     }
 }
 

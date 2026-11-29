@@ -66,6 +66,17 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
     /** Why the link closed, as a static description without any user data (for the connection log). */
     var closeDetail: String? = null
         private set
+    /**
+     * Liveness: once the session is up, [tick] closes it with [CloseReason.TIMEOUT] when nothing at all has arrived
+     * for this long (0 = off). Without it a half-dead Bluetooth link (connected, but no notifications getting through)
+     * looks "connected" for ever while no data moves. Both sides send something at least every minute (status,
+     * ping/pong), so the owner picks a value comfortably above that.
+     */
+    var idleTimeoutMs: Long = 0
+    /** Time the last transport bytes arrived (or the link was created). */
+    var lastReceivedMs: Long = now()
+        private set
+    protected abstract val sessionUp: Boolean
 
     protected abstract fun onRecord(r: Record)
     protected abstract fun notifyClosed(reason: CloseReason, byPeer: Boolean)
@@ -73,6 +84,7 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
     /** Feeds raw transport bytes. Never throws; protocol violations close the link. */
     fun onBytes(bytes: ByteArray) {
         if (closed) return
+        lastReceivedMs = now()
         try {
             for (r in reader.feed(bytes)) {
                 if (closed) return
@@ -96,7 +108,12 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
     }
 
     fun tick() {
-        if (!closed && now() >= deadlineMs) finish(CloseReason.TIMEOUT, byPeer = false, sendReject = true)
+        if (closed) return
+        if (now() >= deadlineMs) { closeDetail = "handshake timeout"; finish(CloseReason.TIMEOUT, byPeer = false, sendReject = true) }
+        else if (sessionUp && idleTimeoutMs > 0 && now() - lastReceivedMs >= idleTimeoutMs) {
+            closeDetail = "nothing received for ${idleTimeoutMs / 1000} s"
+            finish(CloseReason.TIMEOUT, byPeer = false, sendReject = true)
+        }
     }
 
     /** The transport went away (BLE disconnect, Bluetooth off). */
@@ -112,6 +129,9 @@ abstract class LinkEndpoint(protected val transport: LinkTransport, protected va
         runCatching { transport.close() }
         notifyClosed(reason, byPeer)
     }
+
+    /** The handshake is over: no handshake deadline any more, and the idle clock starts now. */
+    protected fun sessionStarted() { deadlineMs = Long.MAX_VALUE; lastReceivedMs = now() }
 
     protected fun fail(reason: CloseReason, msg: String): Nothing = throw ProtocolException(reason, msg)
 
@@ -161,6 +181,7 @@ class ClientLink private constructor(
     private var peerConfirmed = false
 
     val isEstablished get() = state == State.ESTABLISHED && !closed
+    override val sessionUp get() = state == State.ESTABLISHED
 
     fun start() {
         check(state == State.IDLE)
@@ -260,7 +281,7 @@ class ClientLink private constructor(
                 val (ch, payload) = channel!!.open(r.body)
                 if (ch != Channel.FINISH || payload.isNotEmpty()) fail(CloseReason.MALFORMED, "bad finish")
                 state = State.ESTABLISHED
-                deadlineMs = Long.MAX_VALUE
+                sessionStarted()
                 listener.onEstablished()
             }
             State.ESTABLISHED -> {
@@ -279,7 +300,7 @@ class ClientLink private constructor(
     private fun maybeFinishPairing() {
         if (localConfirmed && peerConfirmed && state == State.AWAIT_CONFIRMS) {
             state = State.ESTABLISHED
-            deadlineMs = Long.MAX_VALUE
+            sessionStarted()
             listener.onPaired(pendingGateway!!)
             listener.onEstablished()
         }
@@ -341,6 +362,7 @@ class GatewayLink(
     var client: TrustedPeer? = null
         private set
     val isEstablished get() = state == State.ESTABLISHED && !closed
+    override val sessionUp get() = state == State.ESTABLISHED
 
     init { deadlineMs = now() + ClientLink.HANDSHAKE_TIMEOUT_MS }
 
@@ -444,7 +466,7 @@ class GatewayLink(
                 sendSealed(Channel.FINISH, ByteArray(0))
                 client = peer
                 state = State.ESTABLISHED
-                deadlineMs = Long.MAX_VALUE
+                sessionStarted()
                 listener.onEstablished(peer)
             }
             State.ESTABLISHED -> {
@@ -467,7 +489,7 @@ class GatewayLink(
             pairingActive = false
             client = peer
             state = State.ESTABLISHED
-            deadlineMs = Long.MAX_VALUE
+            sessionStarted()
             listener.onPaired(peer)
             listener.onEstablished(peer)
         }

@@ -18,9 +18,11 @@ data class SimInfo(
     val signal: Int? = null,
     /** "5G", "LTE", "3G", "2G" or null. */
     val network: String? = null,
-    /** "in", "none", "emergency", "off". */
+    /** "in", "none", "emergency", "off", or "unknown" when Android doesn't let the gateway read it. */
     val service: String = "in",
     val roaming: Boolean = false,
+    /** true = eSIM, false = physical SIM card, null = not reported (Android 8 or an older gateway). */
+    val embedded: Boolean? = null,
 )
 
 /**

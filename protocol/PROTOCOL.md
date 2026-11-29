@@ -20,7 +20,12 @@ HKDF-SHA256 and AES-256-GCM in the standard ways described below.
 | TX | `1E99158F-F772-4FD5-9449-4CFF9EE55C59` | Notify. Gateway → client byte stream. |
 
 The link does not rely on Bluetooth pairing/bonding or link-layer encryption: confidentiality and authentication
-come from §3–§4. Chunks are at most `ATT_MTU − 3` bytes; chunk boundaries carry no meaning. The gateway accepts at
+come from §3–§4. Chunks are at most `min(ATT_MTU − 3, 500)` bytes in both directions; chunk boundaries carry no
+meaning. Clients write without response, paced by the platform's flow control (Android `onCharacteristicWrite`,
+iOS `canSendWriteWithoutResponse`). The gateway also accepts writes with response and, for older clients, long
+(prepared) writes of up to 512 bytes, delivered in order on execute. A client subscribes to TX once per
+connection, before its first write: a new subscription on a connection that already carried data is taken as a
+new session (the phone reconnected before the gateway saw the old link drop). The gateway accepts at
 most 3 simultaneous connections and drops a peer whose unread output exceeds 512 KiB.
 
 ## 2. Records
@@ -125,13 +130,18 @@ reconnect never sends a text twice.
 | `call.state` | G→C | `{calls:[{callId, number, name?, state: dialing\|ringing\|active\|holding\|ended, incoming, activeSince?, subId?}]}` |
 | `call.action` | C→G | `{callId, action: answer\|reject\|end\|hold\|unhold}`; hold/unhold need `caps.hold` (gateway is the default phone app); unhold of one call holds the other (swap); failures answered with `error` |
 | `ussd.send` | C→G | `{cmid, code, subId?}` → `ussd.result {cmid, ok, text?, err?}` |
-| `ping` / `pong` | both | `{ts}` |
+| `ping` / `pong` | both | `{ts}`. Liveness: the gateway pings about every 40 s, clients about every 20 s in the foreground; the receiver always answers. A session that receives nothing for 90 s (client) or 150 s (gateway) is closed with TIMEOUT and reconnected. |
 | `unpair` | both | `{}`: the receiver deletes the pairing and closes |
 | `audio.start` | C→G | `{callId, codecs: ["opus","pcmu"], codec}`: carry this call's audio once it is active; the gateway picks the first codec it supports (`codec` alone = older clients) → `audio.state` |
 | `audio.stop` | C→G | `{callId}` |
 | `audio.state` | G→C | `{callId, state: starting\|active\|stopped\|failed, codec?, rate?, reason?: not_set_up\|android_version\|not_interceptable\|no_call\|codec\|helper_failed}` |
 | `call.dtmf` | C→G | `{callId, digits}` (≤ 20 of `0-9*#`), played by the gateway's phone app; needs `caps.dtmf` |
 | `error` | G→C | `{code: unsupported\|permission\|invalid\|no_service\|failed\|busy, msg?}` |
+
+`SimInfo {slot, subId, label, carrier, signal?, network?, service: in|none|emergency|off|unknown, roaming, embedded?}`
+(`embedded`: eSIM or physical card, Android 9+; `service` is `unknown` where Android withholds it without a location
+permission, which Pol never requests). Clients show the time a `status` arrived and mark it out of date after 150 s
+or while not connected; they never fill in missing values.
 
 `Sms {id, thread, address, body, ts, dir: in|out, read, subId?, state, cmid?}`,
 `CallEntry {id, number, ts, durationS, type: incoming|outgoing|missed|rejected|blocked|other, subId?, name?}`,

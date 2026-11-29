@@ -180,7 +180,7 @@ private fun ClientRoot(screenshot: String? = null) {
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
-            LinkBanner(snap.link, snap.demo)
+            LinkBanner(snap.link, snap.demo, snap.linkProblem)
             when (tab) {
                 0 -> HomeScreen(repo, snap, snackbar, openThread = openThread, openContacts = { detail = Detail.Contacts },
                     openSearch = { detail = Detail.Search }, openGateway = { detail = Detail.Gateway })
@@ -193,8 +193,8 @@ private fun ClientRoot(screenshot: String? = null) {
 
 /** Calm, one-line connection notice in a rounded card; hidden while connected to a real gateway. */
 @Composable
-fun LinkBanner(link: LinkState, demo: Boolean) {
-    val text = when {
+fun LinkBanner(link: LinkState, demo: Boolean, problem: studio.virgule.pol.core.client.LinkProblem? = null) {
+    val state = when {
         demo -> stringResource(R.string.banner_demo)
         link == LinkState.CONNECTED -> return
         link == LinkState.BLUETOOTH_OFF -> stringResource(R.string.banner_bt_off)
@@ -202,6 +202,8 @@ fun LinkBanner(link: LinkState, demo: Boolean) {
         link == LinkState.RECONNECTING -> stringResource(R.string.banner_reconnecting)
         else -> stringResource(R.string.banner_searching)
     }
+    // While retrying, say why the last attempt failed when it is something the user can fix.
+    val text = if (!demo && problem != null) state + "\n" + stringResource(studio.virgule.pol.android.client.ui.linkProblemText(problem)) else state
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), shape = RoundedCornerShape(16.dp),
         color = if (demo) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer) {
         Text(text, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.labelLarge)

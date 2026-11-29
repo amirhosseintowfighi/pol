@@ -30,20 +30,30 @@ protocol BleCentralDelegate: AnyObject {
     func bleDisconnected(_ peripheral: CBPeripheral)
 }
 
-/// One GATT connection carrying the record stream; writes are queued and sent with response, one at a time.
+/// One GATT connection carrying the record stream. Writes are queued and sent without response, paced by
+/// CoreBluetooth's flow control (`canSendWriteWithoutResponse` / `peripheralIsReady`): the link layer still
+/// acknowledges every packet, and call audio needs ~50 writes per second, which acknowledged writes can't sustain.
+///
+/// Pieces are at most `maximumWriteValueLength(for: .withoutResponse)` (ATT MTU − 3), capped at 500 bytes. The
+/// `.withResponse` length is always 512 on iOS whatever the MTU, and longer values become "long writes" (prepare +
+/// execute), which older gateways refused: every text longer than a few dozen characters then broke the link and
+/// the app reconnected and re-sent it for ever.
 @MainActor
 final class BleConnection: LinkTransport {
     let peripheral: CBPeripheral
     fileprivate var rx: CBCharacteristic?
+    /// Subscribed to the gateway's notifications: the record stream can start.
+    fileprivate(set) var ready = false
     private var queue: [Data] = []
-    private var writing = false
     private var queued = 0
     private weak var central: BleCentral?
 
     fileprivate init(_ p: CBPeripheral, central: BleCentral) { peripheral = p; self.central = central }
 
+    static let maxChunk = 500
+
     func write(_ data: Data) {
-        let n = max(20, peripheral.maximumWriteValueLength(for: .withResponse))
+        let n = min(Self.maxChunk, max(20, peripheral.maximumWriteValueLength(for: .withoutResponse)))
         var i = data.startIndex
         while i < data.endIndex { let e = data.index(i, offsetBy: n, limitedBy: data.endIndex) ?? data.endIndex; queue.append(Data(data[i..<e])); i = e }
         queued += data.count
@@ -52,15 +62,15 @@ final class BleConnection: LinkTransport {
     }
 
     fileprivate func pump() {
-        guard !writing, let c = rx, !queue.isEmpty else { return }
-        let next = queue.removeFirst()
-        queued -= next.count
-        writing = true
-        peripheral.writeValue(next, for: c, type: .withResponse)
+        guard let c = rx else { return }
+        while !queue.isEmpty, peripheral.canSendWriteWithoutResponse {
+            let next = queue.removeFirst()
+            queued -= next.count
+            peripheral.writeValue(next, for: c, type: .withoutResponse)
+        }
     }
 
     fileprivate func didWrite(error: Error?) {
-        writing = false
         if error != nil { close() } else { pump() }
     }
 
@@ -92,11 +102,22 @@ final class BleCentral: NSObject {
 
     func stopScan() { if manager.isScanning { manager.stopScan() } }
 
+    /// CoreBluetooth never times out a connection attempt on its own; a gateway that went away (or rotated its
+    /// address) would leave the app "connecting" for ever. Give up after this long and let the caller retry.
+    static let connectTimeout: TimeInterval = 15
+
     func connect(_ p: CBPeripheral) {
         let c = BleConnection(p, central: self)
         connections[p.identifier] = c
         p.delegate = self
         manager.connect(p, options: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.connectTimeout) { [weak self, weak c] in
+            MainActor.assumeIsolated {
+                guard let self, let c, self.connections[p.identifier] === c, !c.ready else { return }
+                // Cancelling a pending connection reports didDisconnect / didFailToConnect, which retries.
+                self.manager.cancelPeripheralConnection(p)
+            }
+        }
     }
 
     func disconnect(_ p: CBPeripheral) { manager.cancelPeripheralConnection(p) }
@@ -147,7 +168,12 @@ extension BleCentral: @preconcurrency CBCentralManagerDelegate, @preconcurrency 
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, characteristic.isNotifying, let c = connections[peripheral.identifier] else { disconnect(peripheral); return }
+        c.ready = true
         delegate?.bleReady(c)
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        connections[peripheral.identifier]?.pump()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {

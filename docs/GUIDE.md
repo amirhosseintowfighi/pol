@@ -125,7 +125,9 @@ choose Pol as the default phone app. To undo: Android Settings › Default apps.
 | Problem | Fix |
 |---|---|
 | iPhone doesn't find the gateway | Bluetooth on both; Pol Gateway on; phones close. For pairing, the pairing window must be open. |
-| Stuck on "Reconnecting…" | Toggle the iPhone's Bluetooth. On the gateway, set battery use for Pol Gateway to *Unrestricted*. |
+| Stuck on "Reconnecting…" | Toggle the iPhone's Bluetooth. On the gateway, set battery use for Pol Gateway to *Unrestricted*. Settings › Connection log shows why each attempt ended. |
+| "The gateway didn't accept this phone" | The gateway was reset, reinstalled or removed this phone. Unpair on this phone and pair again. (A neighbour's Pol gateway can also cause this once; it is then ignored for 10 minutes.) |
+| "Connecting…" but nothing loads | The app now shows "Connected" only after the gateway has answered. If it stays on "Connecting…", the session is closed and retried automatically after 15 s (handshake) or 90 s (no data). |
 | No call audio | Check the gateway's *Call audio* card for the missing step. Usually Shizuku stopped after a reboot. |
 | "Audio system doesn't allow…" | This gateway can't redirect call audio. Talk on it or a headset paired with it. |
 | iPhone app won't open after 7 days | Refresh it in SideStore, AltStore or Sideloadly. Data and pairing are kept. |

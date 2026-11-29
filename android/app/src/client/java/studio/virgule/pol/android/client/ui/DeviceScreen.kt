@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SimCard
 import androidx.compose.material3.AlertDialog
@@ -36,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import studio.virgule.pol.android.R
 import studio.virgule.pol.android.client.ClientRepository
@@ -44,12 +45,8 @@ import studio.virgule.pol.android.ui.Pill
 import studio.virgule.pol.android.ui.SectionCard
 import studio.virgule.pol.android.ui.SectionTitle
 import studio.virgule.pol.android.ui.SignalBars
-import studio.virgule.pol.core.billing.OfferTerms
-import studio.virgule.pol.core.billing.Plan
 import studio.virgule.pol.core.client.ClientSnapshot
 import studio.virgule.pol.core.client.LinkState
-import java.time.Instant
-import java.time.ZoneId
 
 @Composable
 fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () -> Unit) {
@@ -71,16 +68,29 @@ fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () ->
                 ListItem(
                     headlineContent = { Text(st?.name ?: repo.gateway?.name ?: stringResource(R.string.demo_gateway)) },
                     supportingContent = {
-                        Text(when (snap.link) {
-                            LinkState.CONNECTED -> stringResource(R.string.link_connected) + (snap.pingMs?.let { " · " + Format.digits("$it ms") } ?: "")
-                            LinkState.BLUETOOTH_OFF -> stringResource(R.string.banner_bt_off)
-                            LinkState.RECONNECTING -> stringResource(R.string.banner_reconnecting)
-                            else -> stringResource(R.string.banner_searching)
-                        })
+                        Column {
+                            Text(when (snap.link) {
+                                LinkState.CONNECTED -> stringResource(R.string.link_connected) + (snap.pingMs?.let { " · " + Format.digits("$it ms") } ?: "")
+                                LinkState.BLUETOOTH_OFF -> stringResource(R.string.banner_bt_off)
+                                LinkState.CONNECTING -> stringResource(R.string.banner_connecting)
+                                LinkState.RECONNECTING -> stringResource(R.string.banner_reconnecting)
+                                else -> stringResource(R.string.banner_searching)
+                            })
+                            snap.linkProblem?.let { Text(stringResource(linkProblemText(it)), color = MaterialTheme.colorScheme.error) }
+                            // When the status was last received; marked out of date instead of shown as current.
+                            if (st != null && snap.statusAtMs != null && !snap.demo) {
+                                val stale = snap.statusIsStale(System.currentTimeMillis())
+                                Text(stringResource(if (stale) R.string.status_stale else R.string.status_updated, Format.time(snap.statusAtMs!!)),
+                                    color = if (stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     },
                     trailingContent = {
                         st?.battery?.let { b -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.BatteryStd, null); Text(Format.digits("$b%") + if (st.charging) " ⚡" else "")
+                            Icon(Icons.Outlined.BatteryStd, null)
+                            val spoken = stringResource(if (st.charging) R.string.battery_charging_x else R.string.battery_x, b)
+                            Text(Format.digits("$b%") + if (st.charging) " ⚡" else "",
+                                Modifier.semantics { contentDescription = spoken })
                         } }
                     },
                     colors = cardColors,
@@ -89,7 +99,18 @@ fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () ->
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.SimCard, null) },
                         headlineContent = { Text(sim.label.ifBlank { "SIM ${sim.slot + 1}" }) },
-                        supportingContent = { Text(listOfNotNull(sim.carrier.ifBlank { null }, sim.network, if (sim.roaming) stringResource(R.string.roaming) else null).joinToString(" · ")) },
+                        supportingContent = { Text(listOfNotNull(
+                            sim.carrier.ifBlank { null },
+                            sim.network,
+                            when (sim.embedded) { true -> stringResource(R.string.sim_esim); false -> stringResource(R.string.sim_physical); null -> null },
+                            when (sim.service) {
+                                "none" -> stringResource(R.string.sim_no_service)
+                                "emergency" -> stringResource(R.string.sim_emergency_only)
+                                "off" -> stringResource(R.string.sim_radio_off)
+                                else -> null
+                            },
+                            if (sim.roaming) stringResource(R.string.roaming) else null,
+                        ).joinToString(" · ")) },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (sim.subId == st?.defaultVoiceSub) { Pill(stringResource(R.string.default_line), strong = true); Spacer(Modifier.width(8.dp)) }
@@ -172,9 +193,6 @@ fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () ->
             }
         }
 
-        item { SectionTitle(stringResource(R.string.subscription_title)) }
-        item { SubscriptionCard() }
-
         item { SectionTitle(stringResource(R.string.privacy_title)) }
         item {
             SectionCard {
@@ -210,42 +228,11 @@ fun DeviceScreen(repo: ClientRepository, snap: ClientSnapshot, onUnpaired: () ->
     )
 }
 
-/**
- * Plan terms, always visible before any commitment. No payment provider is configured in this build, so both
- * payment methods are shown as unavailable and nothing is charged or unlocked (see docs/BILLING.md).
- */
-@Composable
-private fun SubscriptionCard() {
-    val terms = remember { OfferTerms.startingAt(Instant.now(), ZoneId.systemDefault()) }
-    SectionCard {
-        ListItem(
-            leadingContent = { Icon(Icons.Outlined.CreditCard, null) },
-            headlineContent = { Text(stringResource(R.string.plan_name)) },
-            supportingContent = {
-                Column {
-                    Text(stringResource(R.string.plan_terms, Format.number(Plan.PRICE_TOMANS)))
-                    Spacer(Modifier.height(6.dp))
-                    Text(stringResource(R.string.plan_dates, Format.date(terms.trialStart.toEpochMilli()), Format.date(terms.trialEnd.toEpochMilli()),
-                        Format.number(Plan.PRICE_TOMANS)))
-                    Spacer(Modifier.height(6.dp))
-                    Text(stringResource(R.string.plan_cancel))
-                }
-            },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.billing_unavailable)) },
-            supportingContent = { Text(stringResource(R.string.billing_unavailable_body)) },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        )
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            OutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.pay_gateway)) }
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.pay_card)) }
-        }
-    }
+/** Plain-language reason the gateway can't be reached, when the user can do something about it. */
+fun linkProblemText(p: studio.virgule.pol.core.client.LinkProblem): Int = when (p) {
+    studio.virgule.pol.core.client.LinkProblem.NOT_RECOGNISED -> R.string.problem_not_recognised
+    studio.virgule.pol.core.client.LinkProblem.NO_ANSWER -> R.string.problem_no_answer
 }
-
 
 /** "Take calls on this phone": the only place RECORD_AUDIO is requested. */
 @Composable

@@ -11,12 +11,6 @@ no server, account, analytics, crash reporting, advertising or telemetry. This w
 - `tools/check-privacy.sh` fails the build if networking or telemetry APIs, network or location permissions,
   content logging or backups appear.
 
-**Billing exception (not active yet):** a paid subscription needs a payment provider. No provider is integrated
-in this build, so **nothing is sent anywhere for billing**. When one is added, it may receive only the fields in
-`BillingRequest` (`core/.../billing/Subscription.kt`): plan id, a random billing account id, amount, and for
-card-to-card a bank transfer reference. **Calls, messages, contacts, call history, device identifiers and pairing
-keys are never part of billing traffic**, and the billing module has no access to them. See [BILLING.md](BILLING.md).
-
 ## Data-flow table
 
 | Data | Where it is stored | Leaves the device? | Recipient |
@@ -41,7 +35,6 @@ keys are never part of billing traffic**, and the billing module has no access t
 | Connection log (Android, Settings) | Memory only: the last 60 Bluetooth events with status codes (for example "MTU 517", "link closed: TIMEOUT"). No numbers, names, messages, keys or addresses. Cleared when the app stops. | No. Shown on screen so you can take a screenshot if you choose to. | — |
 | About links (virgule.studio, source code) | — | Only if you tap them: your browser opens the page. The app itself sends nothing. | The website you open |
 | Diagnostics, crash reports, analytics, usage data | Not collected. | No. | — |
-| Billing data (future) | Provider's system. | Only `BillingRequest` fields, when a provider is configured. | The chosen payment provider only. |
 
 ## Retention and deletion
 

@@ -12,6 +12,8 @@ struct SimInfo: Codable, Hashable, Sendable {
     var network: String?
     var service: String?
     var roaming: Bool?
+    /// true = eSIM, false = physical SIM card, nil = not reported.
+    var embedded: Bool?
     var displayLabel: String { label.isEmpty ? "SIM \(slot + 1)" : label }
 }
 

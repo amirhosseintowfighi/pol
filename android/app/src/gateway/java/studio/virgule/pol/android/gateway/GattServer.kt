@@ -59,6 +59,7 @@ class GattServer(
         }
 
         private fun enqueue(bytes: ByteArray) {
+            if (gone) return // a replaced connection must never send its leftovers to the new session
             val chunk = (mtu - 3).coerceIn(20, BleSpec.MAX_CHUNK)
             var i = 0
             while (i < bytes.size) { val n = minOf(chunk, bytes.size - i); queue.addLast(bytes.copyOfRange(i, i + n)); i += n }
@@ -74,10 +75,16 @@ class GattServer(
         private var sentSeq = 0
         private var busyRetries = 0
 
-        override fun close() { handler.post { server?.cancelConnection(device) } }
+        /** Set once Android reported this connection gone or a newer one from the same phone replaced it. */
+        var gone = false
+        /** The client has written to this connection (its session started). */
+        var used = false
+
+        // Never cancel by device once gone: the same address may already belong to a newer connection.
+        override fun close() { handler.post { if (!gone) server?.cancelConnection(device) } }
 
         fun pump() {
-            if (inFlight || !subscribed) return
+            if (gone || inFlight || !subscribed) return
             val s = server ?: return
             val next = queue.removeFirstOrNull() ?: return
             queuedBytes -= next.size
@@ -110,6 +117,8 @@ class GattServer(
     private val manager = ctx.getSystemService(BluetoothManager::class.java)
     private var server: BluetoothGattServer? = null
     private val connections = HashMap<String, Connection>()
+    /** Pieces of a pending long (prepared) write per device; touched from Binder threads, so synchronized. */
+    private val prepared = HashMap<String, java.io.ByteArrayOutputStream>()
     private var advertisingFlags = -1
     private lateinit var tx: BluetoothGattCharacteristic
 
@@ -185,13 +194,16 @@ class GattServer(
             handler.post {
                 LinkLog.add("client ${if (newState == BluetoothProfile.STATE_CONNECTED) "connected" else "disconnected"}, status $status, ${connections.size} open")
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    // Android may report CONNECTED twice for one link; a genuinely new session is detected when the
+                    // client subscribes again (see onDescriptorWriteRequest).
                     if (connections.containsKey(device.address)) return@post
                     if (connections.size >= MAX_CONNECTIONS) { LinkLog.add("too many connections: refused"); server?.cancelConnection(device); return@post }
                     val c = Connection(device)
                     connections[device.address] = c
                     listener.onConnected(device, c)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    if (connections.remove(device.address) != null) listener.onDisconnected(device)
+                    synchronized(prepared) { prepared.remove(device.address) }
+                    connections.remove(device.address)?.let { it.gone = true; listener.onDisconnected(device) }
                 }
             }
         }
@@ -202,9 +214,28 @@ class GattServer(
 
         override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
                                                   preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
-            val ok = characteristic.uuid == BleSpec.RX && !preparedWrite && offset == 0 && value != null && value.size <= BleSpec.DESIRED_MTU
+            if (preparedWrite) {
+                // A "long write": the central (iOS does this for values above MTU - 3 written with response) sends
+                // the value in pieces and then an execute request. Collect the pieces; deliver on execute.
+                val ok = characteristic.uuid == BleSpec.RX && value != null && offset >= 0 && offset <= MAX_PREPARED &&
+                    value.size <= MAX_PREPARED - offset && synchronized(prepared) {
+                        val buf = prepared.getOrPut(device.address) { java.io.ByteArrayOutputStream() }
+                        // Pieces must arrive in order; anything else would corrupt the record stream.
+                        if (offset == buf.size()) { buf.write(value); true } else { prepared.remove(device.address); false }
+                    }
+                // The response to a prepare request echoes the value, as the ATT protocol requires.
+                if (responseNeeded) server?.sendResponse(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, offset, value)
+                return
+            }
+            val ok = characteristic.uuid == BleSpec.RX && offset == 0 && value != null && value.size <= BleSpec.DESIRED_MTU
             if (responseNeeded) server?.sendResponse(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, 0, null)
-            if (ok) { val copy = value!!.copyOf(); handler.post { if (connections.containsKey(device.address)) listener.onBytes(device, copy) } }
+            if (ok) { val copy = value!!.copyOf(); handler.post { connections[device.address]?.let { it.used = true; listener.onBytes(device, copy) } } }
+        }
+
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            val bytes = synchronized(prepared) { prepared.remove(device.address)?.toByteArray() }
+            server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            if (execute && bytes != null && bytes.isNotEmpty()) handler.post { connections[device.address]?.let { it.used = true; listener.onBytes(device, bytes) } }
         }
 
         override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
@@ -213,7 +244,25 @@ class GattServer(
             if (responseNeeded) server?.sendResponse(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, 0, null)
             if (ok) handler.post {
                 LinkLog.add("client subscribed")
-                connections[device.address]?.let { it.subscribed = value!![0].toInt() and 0x01 != 0; it.pump() }
+                val on = value!![0].toInt() and 0x01 != 0
+                var c = connections[device.address] ?: return@post
+                if (on && c.used) {
+                    // Clients subscribe once per connection, before their first write. A subscription on a
+                    // connection that already carried data means the phone reconnected before Android reported the
+                    // old link as gone (its supervision timeout can take 20 s or more). Keeping the old session would
+                    // send the new handshake into it, where it is ignored or rejected, and the client would retry for
+                    // ever. Start a fresh connection object and link, and drop anything still queued for the old one.
+                    LinkLog.add("same client reconnected: starting a new session")
+                    c.gone = true
+                    synchronized(prepared) { prepared.remove(device.address) }
+                    listener.onDisconnected(device)
+                    val fresh = Connection(device).also { it.mtu = c.mtu }
+                    connections[device.address] = fresh
+                    listener.onConnected(device, fresh)
+                    c = fresh
+                }
+                c.subscribed = on
+                c.pump()
             }
         }
 
@@ -231,5 +280,7 @@ class GattServer(
         const val MAX_CONNECTIONS = 3
         /** A peer that stops reading must not make the gateway buffer without bound. */
         const val MAX_QUEUED_BYTES = 2 * 1024 * 1024
+        /** Largest long write accepted (an attribute value is at most 512 bytes). */
+        const val MAX_PREPARED = 512
     }
 }

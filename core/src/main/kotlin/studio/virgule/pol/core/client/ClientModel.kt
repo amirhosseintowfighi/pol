@@ -34,8 +34,24 @@ import studio.virgule.pol.core.proto.Validate
 import studio.virgule.pol.core.proto.Wire
 import java.util.UUID
 
-/** Connection as the user sees it. */
+/**
+ * Connection as the user sees it.
+ *
+ * - [SEARCHING] / [RECONNECTING]: looking for the gateway (discovery).
+ * - [CONNECTING]: Bluetooth connection, encrypted handshake, and waiting for the gateway's first answer.
+ * - [CONNECTED]: ready for data. Only set once the gateway has actually answered over the encrypted session, so the
+ *   UI never shows "connected" for a link that carries nothing.
+ * - Live calls are shown from [ClientSnapshot.liveCalls]; a lost link is [RECONNECTING] or [BLUETOOTH_OFF].
+ */
 enum class LinkState { NOT_PAIRED, BLUETOOTH_OFF, SEARCHING, CONNECTING, CONNECTED, RECONNECTING }
+
+/** Why the last attempt to reach the gateway failed, when it is something the user can act on. */
+enum class LinkProblem {
+    /** The gateway answered but refused this phone, or its identity no longer matches (removed, reinstalled or reset). */
+    NOT_RECOGNISED,
+    /** Bluetooth connected but the gateway never answered in time (out of range, app stopped or battery-restricted). */
+    NO_ANSWER,
+}
 
 data class UssdReply(val cmid: String, val code: String, val pending: Boolean, val ok: Boolean = false, val text: String? = null, val err: String? = null)
 
@@ -52,7 +68,14 @@ data class ClientSnapshot(
     val ussd: UssdReply? = null,
     val lastError: String? = null,
     val pingMs: Long? = null,
+    /** Local time [status] was received; the UI shows it and marks the status as out of date when not connected. */
+    val statusAtMs: Long? = null,
+    val linkProblem: LinkProblem? = null,
 ) {
+    /** The gateway status is current only while connected and recent (the gateway re-sends it about every minute). */
+    fun statusIsStale(nowMs: Long): Boolean =
+        status == null || link != LinkState.CONNECTED || statusAtMs == null || nowMs - statusAtMs > STATUS_STALE_MS
+
     val conversations: List<Conversation> get() = Conversations.build(messages.values)
     fun thread(thread: Long): List<Sms> = messages.values.filter { it.thread == thread }.sortedBy { it.ts }
     fun nameFor(number: String): String? {
@@ -61,6 +84,11 @@ data class ClientSnapshot(
         return contacts.firstOrNull { c -> c.phones.any { numberKey(it.number) == key } }?.name
     }
     val missedCalls: Int get() = calls.count { it.type == studio.virgule.pol.core.domain.CallType.MISSED }
+
+    companion object {
+        /** Two missed status updates (sent about every 60 s). */
+        const val STATUS_STALE_MS = 150_000L
+    }
 }
 
 /** Last 9 digits: matches "+98 912 …", "0912 …" and "912 …" as the same person without a full numbering plan. */
@@ -83,6 +111,8 @@ class ClientModel(
     private val pendingSends = HashMap<String, Pair<SmsSend, Long>>()
     private var pendingLocalId = -1L
     private var contactsBuffer = ArrayList<Contact>()
+    /** Session is up and the sync was sent; [LinkState.CONNECTED] waits for the gateway's first message. */
+    private var awaitingFirstMessage = false
 
     @Synchronized
     private fun update(f: (ClientSnapshot) -> ClientSnapshot) {
@@ -90,14 +120,21 @@ class ClientModel(
         onChange(snapshot)
     }
 
-    fun setLink(state: LinkState, demo: Boolean = snapshot.demo) = update { it.copy(link = state, demo = demo) }
+    fun setLink(state: LinkState, demo: Boolean = snapshot.demo) {
+        if (state != LinkState.CONNECTED && state != LinkState.CONNECTING) awaitingFirstMessage = false
+        update { it.copy(link = state, demo = demo) }
+    }
+
+    /** Records (or clears) the reason the last connection attempt failed. */
+    fun setProblem(problem: LinkProblem?) { if (snapshot.linkProblem != problem) update { it.copy(linkProblem = problem) } }
 
     /** Call after each (re)established session. Asks only for what is newer than what is already in memory. */
     fun onSessionUp() {
         val s = snapshot
         val smsSince = s.messages.values.filter { it.id > 0 }.maxOfOrNull { it.id } ?: 0
         val callsSince = s.calls.maxOfOrNull { it.id } ?: 0
-        update { it.copy(link = LinkState.CONNECTED, syncing = true, lastError = null) }
+        awaitingFirstMessage = true
+        update { it.copy(link = LinkState.CONNECTING, syncing = true, lastError = null) }
         send(Wire.encode(T.SYNC, SyncReq.serializer(), SyncReq(smsSince, callsSince, contacts = true, client = clientName), id = nextId++))
         // Re-send messages that never got an answer; the gateway drops duplicates by cmid, so nothing is sent twice.
         for ((req, _) in pendingSends.values.toList()) send(Wire.encode(T.SMS_SEND, SmsSend.serializer(), req, id = nextId++))
@@ -105,12 +142,17 @@ class ClientModel(
 
     fun onMessage(json: String) {
         val env = Wire.decode(json) ?: return
+        if (awaitingFirstMessage) {
+            // The gateway answered over the encrypted session: data really flows both ways now.
+            awaitingFirstMessage = false
+            update { it.copy(link = LinkState.CONNECTED, linkProblem = null) }
+        }
         handle(env)
     }
 
     private fun handle(env: Envelope) {
         when (env.t) {
-            T.STATUS -> Wire.body(env, GatewayStatus.serializer())?.let { st -> update { it.copy(status = st) } }
+            T.STATUS -> Wire.body(env, GatewayStatus.serializer())?.let { st -> update { it.copy(status = st, statusAtMs = now()) } }
             T.SMS_PAGE -> Wire.body(env, SmsPage.serializer())?.let { p ->
                 update { s -> s.copy(messages = s.messages + p.items.map(::clean).associateBy(::key), syncing = p.more) }
             }
@@ -272,6 +314,7 @@ class ClientModel(
     /** Forget everything held in memory (on unpair, "clear data" or leaving demo mode). */
     fun reset(link: LinkState = LinkState.NOT_PAIRED) {
         pendingSends.clear()
+        awaitingFirstMessage = false
         contactsBuffer = ArrayList()
         update { ClientSnapshot(link = link) }
     }

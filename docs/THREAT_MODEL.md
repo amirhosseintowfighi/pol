@@ -10,7 +10,6 @@ is **not** covered. It is not a claim that the apps are free of vulnerabilities.
 2. The ability to act with the SIM: send texts, place/answer/end calls, run carrier (USSD/MMI) codes. These can
    cost money or redirect calls (call-forwarding codes).
 3. Long-term identity keys and the list of paired devices.
-4. Subscription entitlement (future; see BILLING.md).
 
 ## Assumptions
 
@@ -37,7 +36,6 @@ is **not** covered. It is not a claim that the apps are free of vulnerabilities.
 | T12 | **Compromised or rooted gateway** | Out of scope: such a phone controls the SIM anyway. Clients bound and sanitise everything they receive. | Total for that phone's data. |
 | T13 | **Local data extraction** | Client: no content at rest. Gateway: only the paired list, AES-GCM with a Keystore key, in no-backup storage. `allowBackup=false`, data-extraction rules exclude everything; iOS Keychain items are `ThisDeviceOnly`. | Forensic access to an unlocked device. |
 | T14 | **Dependencies** | No networking, analytics, ads or crash-reporting libraries. Android build strips `INTERNET` and other network permissions from the merged manifest; `tools/check-privacy.sh` fails if network APIs appear. See BUILD.md for the dependency list and update practice. | Supply-chain compromise of AndroidX/Compose/kotlinx artifacts. Pin and verify (see BUILD.md). |
-| T15 | **Subscription / payment fraud** | No payment flow is enabled and nothing is locked, so there is nothing to bypass today. The core has no field that could carry user data to billing. | When billing is added, a local-only trial can be reset by reinstalling. Entitlement must be verified by the provider, server-side (BILLING.md). |
 | T16 | **Exported components / intents** | Only the two launcher activities are exported. Services and receivers are not exported. SMS status receivers are registered `RECEIVER_NOT_EXPORTED` with explicit, immutable PendingIntents. Phone-state receiver: protected system broadcast, `RECEIVER_NOT_EXPORTED`. | — |
 | T18 | **Call-audio helper and Shizuku** | The helper runs as the shell user only while Shizuku is started. It exposes three Binder calls (probe, start, stop) and checks the caller is Pol's uid. It reads and writes PCM on a socket from Pol, runs no commands and has no network access. The Shizuku provider is exported but guarded by `INTERACT_ACROSS_USERS_FULL` (system/shell only). | Shizuku is third-party software running as shell. Wireless debugging, while on, is reachable from the local Wi-Fi network after pairing. Turn it off when not starting Shizuku. A compromised paired client could listen to calls it answers. Revoke it. |
 | T19 | **New exported components for calls** | Gateway: the dialer (`DIAL`/`tel:`) only pre-fills a number and dials on a tap. The in-call service is guarded by `BIND_INCALL_SERVICE`. Android client: the connection service is guarded by `BIND_TELECOM_CONNECTION_SERVICE`. All are system-only. Call-notification receivers are not exported. | As the default phone app, Pol Gateway sees every call on that phone, which it already did through call state. |
@@ -45,7 +43,7 @@ is **not** covered. It is not a claim that the apps are free of vulnerabilities.
 
 ## Review performed for this change
 
-- Design review of the protocol against T3–T10, with Kotlin tests for each property (35 tests in `core/`).
+- Design review of the protocol against T3–T10, with Kotlin tests for each property (44 tests in `core/`).
 - Independent re-implementation of the key schedule, SAS, device id and record framing in Python
   (`tools/vectors.py`); Kotlin tests assert the same values, and the Swift tests read the same file.
 - Manual review of Android manifests, exported components, PendingIntents, receivers, storage and logging, and of
