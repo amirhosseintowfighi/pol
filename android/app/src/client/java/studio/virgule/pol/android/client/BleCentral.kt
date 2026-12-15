@@ -74,6 +74,13 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
         private var queuedBytes = 0
         private var attempts = 0
         private var ready = false
+        private var discovering = false
+
+        private fun discover(g: BluetoothGatt) {
+            if (discovering || closed) return
+            discovering = true
+            if (!g.discoverServices()) { LinkLog.add("service discovery could not start"); close() }
+        }
 
         fun connect() {
             attempts++
@@ -88,7 +95,7 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
         private fun retryOrClose(): Boolean {
             if (ready || closed || attempts >= 2) return false
             runCatching { gatt?.close() }
-            gatt = null; rx = null; mtu = 23
+            gatt = null; rx = null; mtu = 23; discovering = false
             handler.postDelayed({ if (!closed) connect() }, 600)
             return true
         }
@@ -140,7 +147,14 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
                 handler.post {
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                         LinkLog.add("connected")
-                        if (!g.requestMtu(BleSpec.DESIRED_MTU)) g.discoverServices()
+                        // Short connection intervals: the sync and call audio need the throughput.
+                        runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                        if (manager.adapter?.isLe2MPhySupported == true) runCatching {
+                            g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+                        }
+                        if (!g.requestMtu(BleSpec.DESIRED_MTU)) discover(g)
+                        // Some phones never answer the MTU request: carry on with the default after 2 s.
+                        else handler.postDelayed({ if (gatt === g && !closed) discover(g) }, 2_000)
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                         LinkLog.add("disconnected, status $status")
                         if (!retryOrClose()) close()
@@ -149,7 +163,7 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
             }
 
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-                handler.post { LinkLog.add("MTU $mtu, status $status"); if (status == BluetoothGatt.GATT_SUCCESS) this@Connection.mtu = mtu; g.discoverServices() }
+                handler.post { LinkLog.add("MTU $mtu, status $status"); if (status == BluetoothGatt.GATT_SUCCESS) this@Connection.mtu = mtu; discover(g) }
             }
 
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -160,12 +174,17 @@ class BleCentral(private val ctx: Context, private val handler: Handler) {
                     val d = t?.getDescriptor(BleSpec.CCCD)
                     if (r == null || t == null || d == null) { LinkLog.add("Pol service not found (status $status)"); close(); return@post }
                     g.setCharacteristicNotification(t, true)
-                    val enable = byteArrayOf(1, 0)
+                    // The gateway sends indications (acknowledged); older gateways used notifications.
+                    val enable = if (t.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) byteArrayOf(2, 0) else byteArrayOf(1, 0)
                     val ok = if (android.os.Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, enable) == android.bluetooth.BluetoothStatusCodes.SUCCESS
                     else @Suppress("DEPRECATION") run { d.value = enable; g.writeDescriptor(d) }
                     if (!ok) { LinkLog.add("subscribe failed"); close(); return@post }
                     rx = r
                 }
+            }
+
+            override fun onServiceChanged(g: BluetoothGatt) {
+                handler.post { LinkLog.add("gateway service changed: reconnecting"); close() }
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {

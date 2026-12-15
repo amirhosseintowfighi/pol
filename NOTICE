@@ -18,3 +18,7 @@ Third-party components (all compatible with GPL-3.0):
 | AndroidX, Jetpack Compose, Material 3 (Google) | see android/app/build.gradle.kts | Apache-2.0 | Android apps |
 
 Shizuku itself is a separate app the user installs; it is not part of Pol.
+
+Bluetooth link design (acknowledged indications with one shared send slot, busy back-off, waiting for the GATT
+service before advertising, connection priority and discovery fallbacks) follows the approach of EZcall
+(https://github.com/ehsatn/EZcall), MIT License, Copyright (c) 2026 ezcall contributors. No EZcall code is included.
