@@ -10,6 +10,7 @@ screen explains why. Denying one turns off that feature only, and the app says s
 | `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT` (Android 12+; `BLUETOOTH`/`BLUETOOTH_ADMIN` normal permissions on 8–11) | Gateway on | Turning the gateway on | Gateway stays off; explained, with a link to Settings. |
 | `POST_NOTIFICATIONS` (13+) | Gateway on (the "gateway is active" notification, pairing prompts) | Turning the gateway on | The gateway still runs; Android hides its notification. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Keeping the link alive in the background | Install-time (normal) | — |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (both apps) | "Keep running in the background" card | Only when you tap **Allow**: Android shows its own prompt | The link may stop while the screen is off. On Xiaomi, Redmi and POCO the card also opens MIUI Autostart and battery saver; those are settings, not permissions. |
 | `RECEIVE_BOOT_COMPLETED` | "Start after restart" (off by default) | Install-time (normal); does nothing unless switched on | — |
 | `READ_SMS`, `SEND_SMS` | Messages | Turning on Messages | Messages stay off; clients show "Messages are off". |
 | `CALL_PHONE`, `ANSWER_PHONE_CALLS`, `READ_PHONE_STATE` | Calls (place, answer, decline, end; SIM list; call state) | Turning on Calls | Calls stay off; clients can't place or control calls. SIM details aren't shared. |

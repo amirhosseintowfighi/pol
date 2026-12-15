@@ -15,6 +15,13 @@
     <string name="banner_demo">Demo mode: simulated data. Nothing is called or sent.</string>
     <string name="banner_reconnecting">Reconnecting… Showing what was loaded before.</string>
     <string name="banner_searching">Looking for your gateway phone nearby…</string>
+    <string name="bg_allow">Allow</string>
+    <string name="bg_autostart">Autostart</string>
+    <string name="bg_battery_saver">Battery saver</string>
+    <string name="bg_body">Android can stop Pol when the screen is off. Let it run without battery limits so calls and messages keep arriving.</string>
+    <string name="bg_ok">Pol is allowed to run in the background.</string>
+    <string name="bg_title">Keep running in the background</string>
+    <string name="bg_xiaomi">On Xiaomi, Redmi and POCO phones also turn on Autostart for Pol, and set its battery saver to “No restrictions”.</string>
     <string name="billing_unavailable">Payments aren\'t available in this build</string>
     <string name="billing_unavailable_body">No payment provider is connected yet, so nothing can be charged and every feature stays usable. When payment is added, only the minimum payment details go to the payment provider. Never your calls, messages, contacts or call history.</string>
     <string name="bt_denied">Bluetooth permission is needed to find your gateway. You can allow it in Settings.</string>

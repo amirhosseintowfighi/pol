@@ -234,3 +234,65 @@ fun ConnectionLogCard() {
     }
 }
 
+/**
+ * Battery and background limits: Android's battery optimization, and on Xiaomi, Redmi and POCO also MIUI's own
+ * Autostart and battery saver (the approach EZcall documents: without them the link stops while the screen is off).
+ */
+@Composable
+fun BackgroundCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+    var tick by remember { mutableStateOf(0) }
+    val allowed = remember(tick) { pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true }
+    val xiaomi = remember { Background.isXiaomi() }
+    if (allowed && !xiaomi) return
+    SectionCard {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(stringResource(R.string.bg_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(if (allowed) R.string.bg_ok else R.string.bg_body), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            if (!allowed) androidx.compose.material3.FilledTonalButton(onClick = { Background.requestUnrestricted(ctx); tick++ },
+                modifier = Modifier.padding(top = 8.dp)) { Text(stringResource(R.string.bg_allow)) }
+            if (xiaomi) {
+                Text(stringResource(R.string.bg_xiaomi), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedButton(onClick = { Background.openXiaomiAutostart(ctx) }) { Text(stringResource(R.string.bg_autostart)) }
+                    androidx.compose.material3.OutlinedButton(onClick = { Background.openXiaomiBatterySaver(ctx) }) { Text(stringResource(R.string.bg_battery_saver)) }
+                }
+            }
+        }
+    }
+}
+
+/** Opens the system screens that lift background limits. Every intent falls back to the app's settings page. */
+object Background {
+    fun isXiaomi(): Boolean = android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
+        android.os.Build.BRAND.lowercase() in setOf("xiaomi", "redmi", "poco")
+
+    @android.annotation.SuppressLint("BatteryLife") // Sideloaded relay app: staying awake is its purpose.
+    fun requestUnrestricted(ctx: android.content.Context) {
+        val i = android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            android.net.Uri.parse("package:" + ctx.packageName))
+        open(ctx, i)
+    }
+
+    fun openXiaomiAutostart(ctx: android.content.Context) = open(ctx, android.content.Intent().setComponent(
+        android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+
+    fun openXiaomiBatterySaver(ctx: android.content.Context) = open(ctx, android.content.Intent().setComponent(
+        android.content.ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
+        .putExtra("package_name", ctx.packageName)
+        .putExtra("package_label", ctx.applicationInfo.loadLabel(ctx.packageManager).toString()))
+
+    private fun open(ctx: android.content.Context, intent: android.content.Intent) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(intent) }.onFailure {
+            runCatching {
+                ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+}
+
